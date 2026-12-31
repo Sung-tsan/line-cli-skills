@@ -104,11 +104,13 @@ How it works:
    the messages themselves are already safe in `messages.jsonl`. A full sync also finds the
    attachments of that chat that have no file yet (archive.md, "Attachments without a file"). They are
    fetched in small steps when no chat waits for an update: at most 3 downloads per step, none started
-   after 10 s, 2 s apart, one step a minute (10 minutes after a network or login error). A log line
-   says how many were fetched, and one per synced chat how many are not saved yet. Events that arrive
-   during a step, VIP notifications included, are handled after it. A missing file never causes a
-   sync by itself. With `--no-download` nothing is fetched: those attachments are
-   lost after about 14 days unless a sync with downloads runs before.
+   after 10 s, 2 s apart, one step a minute (10 minutes after a network, login, storage or disk
+   error, which is logged). One that failed for now, for example a video LINE is still processing,
+   is tried again by a later step, after the same pauses as in archive.md. A log line says how many
+   were fetched, and one per synced chat how many are not saved yet. Events that arrive during a
+   step, VIP notifications included, are handled after it. A missing file never causes a sync by
+   itself. With `--no-download` nothing is fetched: those attachments are lost after about 14 days
+   unless a sync with downloads runs before.
 3. At start it syncs the archived chats too (`--no-initial-sync` skips that), which catches up
    whatever arrived while nothing was watching. `line watch` itself resumes from its saved
    checkpoint, so events that happened while `watch.py` was off are normally replayed as well; the

@@ -171,8 +171,8 @@ why (`expired`, `over 20 MiB, not downloaded`, `external link`), and one nobody 
 that is not saved by then is lost for good. Use it only when the user wants text only. An ordinary
 sync also fetches attachments that an earlier sync left out, while LINE still has them. That can take
 minutes: give `sync.py` a timeout of at least 5 minutes, and run `--all` in the background or with
-10 minutes or more. A sync that is killed loses no message (the next one reports them as new), but
-the download it was in starts over.
+10 minutes or more. A sync that is killed loses no message (the next one reports them as new); the
+download it was in is repeated after the others.
 
 - **Images and PDFs**: open the file with your file-viewing tool (Claude Code: Read).
 - **Video and audio (including voice messages)**: use the `media-digest` skill if it is installed
@@ -446,8 +446,8 @@ The summary JSON has `chat`, `chat_id`, `archive_dir`, `messages_md`, `new_messa
   new messages always come first and are not limited. So repeat while `count` falls and `reasons`
   has `queued`. Exception: the user asked for text only. Then do not download; just say how many are
   missing and until when they can be saved, as you do for any you leave behind. Reasons without a
-  warning (`processing`, `error`, `timeout`) are retried by later syncs by themselves, less and less
-  often: do not repeat a sync for them. `type_excluded` without a warning is
+  warning (`processing`, `error`, `timeout`, `interrupted`) are retried by later syncs by themselves,
+  less and less often: do not repeat a sync for them. `type_excluded` without a warning is
   the user's own setting: nothing to do. `lost` were never saved and LINE no longer offers them:
   mention it only when the user asks about such an attachment, and never promise to get it back.
 - `warnings`: relay anything that matters. An archive inside a git repository is a privacy risk:

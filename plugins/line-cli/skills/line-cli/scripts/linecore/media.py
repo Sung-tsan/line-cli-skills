@@ -87,7 +87,7 @@ def declared_ext(record: Mapping[str, Any]) -> str:
     name = record.get("file_name")
     if isinstance(name, str):
         suffix = Path(name.replace("\\", "/").rsplit("/", 1)[-1]).suffix.lower().lstrip(".")
-        if _EXT_OK.match(suffix):
+        if _EXT_OK.match(suffix) and suffix != "part":  # .part is a download in progress
             return "." + suffix
     return ".bin"
 
@@ -159,9 +159,9 @@ def _unique(directory: Path, name: str) -> Path:
 # ---------------------------------------------------------------- download
 
 
-def _remove_leftovers(files_dir: Path, stem: str) -> None:
+def _remove_leftovers(files_dir: Path, pattern: str) -> None:
     """Temp files of crashed runs: older than any download can take."""
-    for old in files_dir.glob(f"{stem}.*part"):
+    for old in files_dir.glob(pattern):
         try:
             if time.time() - old.stat().st_mtime > 2 * runner.DOWNLOAD_TIMEOUT:
                 old.unlink()
@@ -195,7 +195,7 @@ def download_attachment(
     stem = f"{stamp(record.get('created_time'), tz)}_{safe_id(record['id'])}"
     part = files_dir / f"{stem}.{os.getpid()}.part"  # another sync may be loading the same file
     part.unlink(missing_ok=True)
-    _remove_leftovers(files_dir, stem)
+    _remove_leftovers(files_dir, f"{stem}.*.part")
     result = runner.run_line(
         ["download", chat_id, "--message", str(record["id"]), "--output", str(part), "--json"],
         config=config,
@@ -239,6 +239,8 @@ def download_attachment(
     ext = final_ext(record, head)
     destination = _unique(files_dir, target_name(record, ext, tz))
     os.replace(part, destination)  # destination is guaranteed not to exist
+    # Not earlier: older versions used this name for temp files and for complete files named .part.
+    _remove_leftovers(files_dir, f"{stem}.part")
     return DownloadResult(True, path=destination, size=size)
 
 

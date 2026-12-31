@@ -742,7 +742,7 @@ class WatchLoop:
         jobs = list(syncer.later)
         before = sum(len(job.new_files) for job in jobs)
         try:
-            healthy = syncer.catch_up(
+            trouble = syncer.catch_up(
                 files=files,
                 seconds=CATCH_UP_SECONDS,
                 pause=lambda: _sleep(CHAT_PAUSE),  # leave the session free for a `send`
@@ -756,7 +756,9 @@ class WatchLoop:
             self.emit(f"fetched {fetched} attachment(s) that earlier syncs left out")
         self._catching_up = syncer if syncer.later else None
         if files:
-            self._catch_up_at = self.clock() + (CATCH_UP_EVERY if healthy else CATCH_UP_RETRY)
+            self._catch_up_at = self.clock() + (CATCH_UP_RETRY if trouble else CATCH_UP_EVERY)
+            if trouble and syncer.later:
+                self.emit(f"warning: {trouble}; trying again in {CATCH_UP_RETRY / 60:.0f} minutes")
 
     def _warn_missing(self, chat_id: str, summary: dict[str, Any]) -> None:
         missing = summary.get("missing_files") or {}

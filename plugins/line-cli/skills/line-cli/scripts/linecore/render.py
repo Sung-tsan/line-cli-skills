@@ -40,6 +40,8 @@ FAILURE_TEXT = {
     "type_excluded": "not downloaded (this type is switched off)",
     "stopped": "not downloaded yet (an error stopped the downloads)",
     "queued": "not downloaded yet (waiting for a later sync)",
+    "interrupted": "not downloaded yet (the download was interrupted)",
+    "archive_unwritable": "not downloaded yet (it could not be written to the disk)",
     "undecryptable": "not saved, this login cannot decrypt it",
     "aged_out": "not saved in time (LINE keeps attachments for only about 14 days)",
     "message_not_found": "not saved, the message is no longer in LINE's history",

@@ -726,7 +726,7 @@ def test_a_sync_killed_during_the_catch_up_loses_nothing(
         with pytest.raises(Killed):
             sync.main([CHAT, "--name", "G"])
     assert "brand new" in (folder / "messages.md").read_text(encoding="utf-8")
-    assert state_reasons(folder) == {"11": "queued"}
+    assert state_reasons(folder) == {"11": "interrupted"}
 
     _, out = run_sync(capsys, CHAT, "--name", "G")  # its summary never came: report it now
     assert out["new_messages"] == 1 and out["new_messages_from_line"]
@@ -734,6 +734,159 @@ def test_a_sync_killed_during_the_catch_up_loses_nothing(
     _, out = run_sync(capsys, CHAT, "--name", "G")
     assert out["new_messages"] == 0
     assert store.UNREPORTED not in store.read_state(folder / "state.json", CHAT)
+
+
+def kill_on(monkeypatch, message_id):
+    """The process is killed whenever it downloads this attachment. Returns the attempts."""
+    real, asked = media.download_attachment, []
+
+    def download(chat_id, record, *args, **kwargs):
+        asked.append(record["id"])
+        if record["id"] == message_id:
+            raise Killed
+        return real(chat_id, record, *args, **kwargs)
+
+    monkeypatch.setattr(media, "download_attachment", download)
+    return asked
+
+
+@pytest.mark.parametrize("new", [False, True])
+def test_a_download_that_gets_the_sync_killed_does_not_block_the_others(
+    fake_line, archive_root, capsys, monkeypatch, new
+):
+    photos = [aged(att(11, 0), 3), aged(att(12, 0), 2)]
+    folder = seed(archive_root, *([] if new else photos))
+    window = [*photos, NEWEST] if new else [NEWEST]
+    fake_line.scenario(base_rules(download_rule(12), messages_rule(window)))
+    asked = kill_on(monkeypatch, "11")
+    with pytest.raises(Killed):
+        sync.main([CHAT, "--name", "G"])
+    record = failed_record(folder, 11)
+    assert (record["reason"], record["tries"]) == ("interrupted", 1)
+    with pytest.raises(Killed):
+        sync.main([CHAT, "--name", "G"])
+    assert asked == ["11", "12", "11"]
+    _, out = run_sync(capsys, CHAT, "--name", "G")  # now the slow one waits, and a sync finishes
+    assert asked == ["11", "12", "11"] and out["new_messages"] == (3 if new else 1)
+    assert out["missing_files"]["reasons"] == {"interrupted": 1} and out["warnings"] == []
+    assert "interrupted" in (folder / "messages.md").read_text(encoding="utf-8")
+    hours_later(folder, 7)
+    with pytest.raises(Killed):
+        sync.main([CHAT, "--name", "G"])
+    assert failed_record(folder, 11)["tries"] == 3
+
+
+def test_a_sync_killed_during_its_first_download_reports_the_messages_later(
+    fake_line, archive_root, capsys, monkeypatch
+):
+    window = [aged(att(11, 0), 0.2), aged(msg(12, 0, "brand new"), 0.1)]
+    fake_line.scenario(base_rules(download_rule(11), messages_rule(window)))
+    with monkeypatch.context() as patch:
+        kill_on(patch, "11")
+        with pytest.raises(Killed):
+            sync.main([CHAT, "--name", "G"])
+    folder = archive_dir(archive_root)
+    text = (folder / "messages.md").read_text(encoding="utf-8")
+    assert "brand new" in text and "[Image] not downloaded yet" in text
+    _, out = run_sync(capsys, CHAT, "--name", "G")
+    assert out["new_messages"] == 2 and out["new_messages_from_line"]
+    assert [f["message_id"] for f in out["new_files"]] == ["11"]
+
+
+@pytest.mark.parametrize("where", ["whoami", "emoji"])
+def test_a_sync_killed_before_its_first_save_reports_the_messages_later(
+    fake_line, archive_root, capsys, monkeypatch, where
+):
+    fake_line.scenario(base_rules(messages_rule([NEWEST])))
+
+    def killed(*args, **kwargs):
+        raise Killed
+
+    with monkeypatch.context() as patch:
+        if where == "whoami":
+            patch.setattr(sync.Syncer, "self_mid", killed)
+        else:
+            patch.setattr(sync.emoji, "ensure", killed)
+        with pytest.raises(Killed):
+            sync.main([CHAT, "--name", "G"])
+    assert (archive_dir(archive_root) / "messages.jsonl").is_file()
+    for expected in (1, 0):
+        _, out = run_sync(capsys, CHAT, "--name", "G")
+        assert out["new_messages"] == expected
+
+
+@pytest.mark.parametrize("new", [False, True])
+def test_a_disk_error_during_a_download_is_reported_and_loses_nothing(
+    fake_line, archive_root, capsys, monkeypatch, new
+):
+    photos = [aged(att(11, 0), 3), aged(att(12, 0), 2)]
+    folder = seed(archive_root, *([] if new else photos))
+    window = [*photos, NEWEST] if new else [NEWEST]
+    rules = [download_rule(11), download_rule(12)]
+    fake_line.scenario(base_rules(*rules, messages_rule(window)))
+
+    def full(*args, **kwargs):
+        raise OSError(28, "No space left on device")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(media.os, "replace", full, raising=True)
+        # only the attachments: the text files of the archive can still be written
+        patch.setattr(store, "_replace", lambda src, dst, real=os.rename: real(src, dst))
+        code, out = run_sync(capsys, CHAT, "--name", "G")
+    assert code == 0 and out["new_messages"] == (3 if new else 1)
+    assert [f["kind"] for f in out["failed_files"]] == ["archive_unwritable"]
+    assert any("No space left" in w for w in out["warnings"])
+    assert out["missing_files"]["reasons"] == {"archive_unwritable": 1, "stopped": 1}
+    _, out = run_sync(capsys, CHAT, "--name", "G")
+    assert out["new_messages"] == 0
+    assert [f["message_id"] for f in out["new_files"]] == ["12", "11"]  # the failed one waits
+    assert state_reasons(folder) == {}
+
+
+def test_a_disk_that_fills_up_during_the_downloads_still_gives_a_summary(
+    fake_line, archive_root, capsys, monkeypatch
+):
+    seed(archive_root, aged(att(11, 0), 3))
+    fake_line.scenario(base_rules(download_rule(11), messages_rule([NEWEST])))
+    real, full = media.download_attachment, []
+
+    def download(*args, **kwargs):
+        full.append(True)
+        return real(*args, **kwargs)
+
+    write = store.atomic_write_text
+
+    def atomic_write_text(path, text):
+        if full:
+            raise OSError(28, "No space left on device")
+        write(path, text)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(media, "download_attachment", download)
+        patch.setattr(store, "atomic_write_text", atomic_write_text)
+        code, out = run_sync(capsys, CHAT, "--name", "G")
+    assert code == 0 and out["new_messages"] == 1 and len(out["new_files"]) == 1
+    assert any("No space left" in w for w in out["warnings"])
+
+
+def test_a_file_named_part_is_saved_once(fake_line, archive_root, capsys):
+    folder = seed(archive_root, aged(att(11, 0, 14, file_name="movie.PART"), 3))
+    fake_line.scenario(base_rules(download_rule(11, b"data"), messages_rule([NEWEST])))
+    for _ in range(2):
+        _, out = run_sync(capsys, CHAT, "--name", "G")
+        assert out["missing_files"]["count"] == 0
+    (name,) = files_of(folder)
+    assert name.endswith("_11.bin") and downloads(fake_line) == ["11"]
+
+
+def test_an_old_copy_goes_only_after_the_new_one_is_saved(tmp_path, fake_line):
+    record = att(11, 1, 14, file_name="movie.part")
+    old = tmp_path / f"{media.stamp(at(1))}_11.part"  # saved by an older version of the skill
+    old.write_bytes(b"data")
+    os.utime(old, (1, 1))
+    fake_line.scenario([download_error(11, "line: dial tcp: i/o timeout")])
+    assert not media.download_attachment(CHAT, record, tmp_path, max_bytes=10_000).ok
+    assert old.exists()
 
 
 def test_messages_that_arrive_during_the_downloads_are_rendered(

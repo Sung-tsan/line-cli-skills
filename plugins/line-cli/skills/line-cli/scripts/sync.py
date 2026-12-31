@@ -33,6 +33,7 @@ import sys
 import time
 from bisect import bisect_right
 from collections.abc import Callable
+from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, tzinfo
 from pathlib import Path
@@ -71,7 +72,8 @@ SYSTEMIC = {
     "exec_failed",
     "cancelled",
 }
-OUTAGE = SYSTEMIC | {"network", "busy"}  # the next download would fail as well
+UNWRITABLE = "archive_unwritable"  # disk full, no permission: stop as well, but it may be this file
+OUTAGE = SYSTEMIC | {UNWRITABLE, "network", "busy"}  # the next download would fail as well
 ERRORS_IN_A_ROW = 3  # so many unexplained failures or timeouts in a row count as an outage too
 
 _clock = time.monotonic  # indirection so tests can control the time
@@ -120,12 +122,11 @@ class Job:
     self_mid: str | None
     times: list[int]  # of the archived messages LINE may still count, sorted
     stored: dict[str, str] = field(default_factory=dict)
-    waiting: list[dict[str, Any]] = field(default_factory=list)  # for the catch-up
-    outcomes: dict[str, dict[str, Any]] = field(default_factory=dict)  # failed attempts
+    waiting: list[dict[str, Any]] = field(default_factory=list)  # no file yet, worth an attempt
+    tried: set[str] = field(default_factory=set)  # attempts of this run (watch.py: of this step)
     new_files: list[dict[str, Any]] = field(default_factory=list)
     failed_files: list[dict[str, Any]] = field(default_factory=list)
-    stopped: bool = False  # an error that every download would run into until it is solved
-    outage: bool = False  # the same for now (network, busy): the catch-up waits
+    stopped: str = ""  # the error that every download would run into until it is solved
     missing: dict[str, Any] = field(default_factory=dict)
     left_behind: str | None = None  # the warning about attachments this run did not try
     gap: dict[str, Any] | None = None
@@ -164,6 +165,8 @@ class Syncer:
     defer_catch_up: bool = False
     arrived: set[str] = field(default_factory=set)  # new messages the caller archived itself
     later: list[Job] = field(default_factory=list)  # chats whose catch-up is not finished
+    trouble: str = ""  # why the last chat's downloads ended early: the catch-up would fail as well
+    _errors: int = 0  # unexplained failures in a row
 
     # ------------------------------------------------------------ helpers
 
@@ -282,62 +285,103 @@ class Syncer:
 
     # ------------------------------------------------------------ attachments
 
-    def _attempt(self, job: Job, rec: dict[str, Any]) -> str | None:
-        """Download one attachment and note the outcome; returns the kind of a failure."""
-        opts = self.options
-        sid, kind = store.safe_id(rec["id"]), media.kind_of(rec)
-        result = media.download_attachment(
-            job.chat_id,
-            rec,
-            job.files_dir,
-            max_bytes=opts.max_bytes,
-            config=self.config,
-            binary=self.binary,
-            tz=opts.tz,
-        )
+    def _record(self, job: Job, message_id: str, record: dict[str, Any] | None) -> None:
+        """Set (None: remove) what state.json says about one attachment, right away."""
+        path = job.chat_dir / store.STATE_NAME
+        job.state = store.read_state(path, job.chat_id)
+        if record is None:
+            job.state["failed_files"].pop(message_id, None)
+        else:
+            job.state["failed_files"][message_id] = record
+        store.write_json(path, job.state)
+
+    def _attempt(self, job: Job, rec: dict[str, Any]) -> str:
+        """Download one attachment and note the outcome.
+
+        Returns "" or, when the next download would fail as well, the error to report.
+        """
+        opts, mid = self.options, rec["id"]
+        sid, kind = store.safe_id(mid), media.kind_of(rec)
+        previous = _failure(job, rec)
+        job.tried.add(mid)
+        try:
+            # In case the process is killed meanwhile: the next sync then tries the others first.
+            note = media.DownloadResult(False, reason="interrupted", kind="interrupted")
+            self._record(job, mid, media.failure_record(rec, note, job.now_iso, previous))
+            result = media.download_attachment(
+                job.chat_id,
+                rec,
+                job.files_dir,
+                max_bytes=opts.max_bytes,
+                config=self.config,
+                binary=self.binary,
+                tz=opts.tz,
+            )
+        except OSError as exc:
+            message = f"cannot write the archive: {exc.strerror or exc}"
+            result = media.DownloadResult(
+                False, reason=UNWRITABLE, kind=UNWRITABLE, message=message
+            )
+        outcome = None
+        if result.kind in SYSTEMIC:
+            outcome = previous
+            job.tried.discard(mid)
+        elif not result.ok:
+            outcome = media.failure_record(rec, result, job.now_iso, previous)
+        with suppress(OSError):  # then the note above stays; _save() warns
+            self._record(job, mid, outcome)
         if result.ok and result.path:
             job.stored[sid] = result.path.name
-            job.outcomes.pop(rec["id"], None)
             job.new_files.append(
                 {
-                    "message_id": rec["id"],
+                    "message_id": mid,
                     "type": kind,
                     "path": str(result.path),
                     "file": f"{store.FILES_DIRNAME}/{result.path.name}",
                     "bytes": result.size,
                 }
             )
-            return None
+            self._errors = 0
+            return ""
         job.failed_files.append(
             {
-                "message_id": rec["id"],
+                "message_id": mid,
                 "type": kind,
                 "reason": result.reason,
                 "kind": result.kind,
                 "message": result.message,
             }
         )
-        if result.kind in SYSTEMIC:
-            job.stopped = True
-            job.warnings.append(
-                f"stopped downloading attachments ({result.kind}): {result.message}"
-            )
-        else:
-            previous = job.state["failed_files"].get(rec["id"])
-            job.outcomes[rec["id"]] = media.failure_record(rec, result, job.now_iso, previous)
-        return result.kind or "error"
+        self._errors = self._errors + 1 if result.kind in ("error", "timeout") else 0
+        if result.kind not in OUTAGE and self._errors < ERRORS_IN_A_ROW:
+            return ""
+        error = f"stopped downloading attachments ({result.kind}): {result.message}"
+        if result.kind in SYSTEMIC or result.kind == UNWRITABLE:
+            job.stopped = error
+            _warn(job, error)
+        return error
 
-    def _wanted(self, job: Job, rec: dict[str, Any]) -> bool:
-        """No file yet, of a type to download, and an attempt now may succeed."""
-        failure = job.state["failed_files"].get(rec["id"])
+    def _open(self, job: Job, rec: dict[str, Any]) -> bool:
+        """No file yet, of a type to download, and an attempt now or later may succeed."""
         return (
             self.options.download
             and media.kind_of(rec) in self.options.types
             and store.safe_id(rec["id"]) not in job.stored
-            and media.should_retry(failure, self.options.max_bytes, served=rec["id"] in job.served)
-            and not media.paused(failure, job.now_ms)
+            and media.should_retry(
+                _failure(job, rec), self.options.max_bytes, served=rec["id"] in job.served
+            )
             and not self._out_of_reach(job, rec)
         )
+
+    def _due(self, job: Job) -> list[dict[str, Any]]:
+        """The waiting attachments to try now."""
+        return [
+            rec
+            for rec in job.waiting
+            if rec["id"] not in job.tried
+            and self._open(job, rec)
+            and not media.paused(_failure(job, rec), job.now_ms)
+        ]
 
     def _out_of_reach(self, job: Job, rec: dict[str, Any]) -> str | None:
         if rec.get("possibly_unsent_at"):  # LINE left it out of the range it had just returned
@@ -347,7 +391,7 @@ class Syncer:
             job.now_ms,
             len(job.times) - bisect_right(job.times, _time(rec)),
             served=rec["id"] in job.served,
-            failure=job.state["failed_files"].get(rec["id"]),
+            failure=_failure(job, rec),
         )
 
     def catch_up(
@@ -356,7 +400,7 @@ class Syncer:
         files: int | None = None,
         seconds: float | None = None,
         pause: Callable[[], None] | None = None,
-    ) -> bool:
+    ) -> str:
         """Download attachments that earlier syncs left out, for every chat in ``later``.
 
         The first to expire comes first, whichever chat it is in. One that failed before goes
@@ -364,35 +408,38 @@ class Syncer:
         dropped already (the day of margin) go last. ``files`` and ``seconds`` bound this call
         (default: the run's limits); ``pause`` runs between two downloads.
 
-        False when an error ended it that every other download would run into as well. Afterwards
-        the summaries are up to date and ``later`` has the chats with attachments still waiting.
+        Returns "" or the error that ended it, which every other download would run into as well.
+        Afterwards the summaries are up to date, and ``later`` has the chats with attachments that
+        another call can try, now or after their pause.
         """
         files = CATCH_UP_TOTAL if files is None else files
         seconds = CATCH_UP_TOTAL_SECONDS if seconds is None else seconds
+        trouble, self.trouble, self._errors = self.trouble, "", 0
         jobs = [job for job in self.later if job.chat_dir.is_dir()]
-        queue = [(job, rec) for job in jobs for rec in job.waiting]
+        for job in jobs:  # watch.py calls this long after the sync
+            job.now = datetime.now(UTC)
+            job.state = store.read_state(job.chat_dir / store.STATE_NAME, job.chat_id)
+            if job.stopped != trouble:
+                job.stopped = ""  # over: LINE has answered since
+        queue = [] if trouble else [(job, rec) for job in jobs for rec in self._due(job)]
 
         def order(item: tuple[Job, dict[str, Any]]) -> tuple[int, str, int]:
             job, rec = item
-            failure = job.state["failed_files"].get(rec["id"])
-            tried_at = "" if store.untried(failure) else str(failure.get("at") or "0")
             age = job.now_ms - _time(rec)
             dying = age >= media.LINE_KEEPS_DAYS * 86_400_000 and rec["id"] not in job.served
-            return int(dying), tried_at, _time(rec)
+            return int(dying), _tried_at(job, rec), _time(rec)
 
         began = _clock()
         used: dict[str, tuple[int, float]] = {}  # chat ID -> attempts, seconds
         touched: set[str] = set()
-        attempts = in_a_row = 0
-        healthy = not any(job.stopped or job.outage for job in jobs)
-        for job, rec in sorted(queue, key=order) if healthy else ():
+        attempts = 0
+        for job, rec in sorted(queue, key=order):
             start = _clock()
             if attempts >= files or start - began >= seconds:
                 break
             tried, spent = used.get(job.chat_id, (0, 0.0))
             if tried >= CATCH_UP_LIMIT or spent >= CATCH_UP_SECONDS:
                 continue
-            job.waiting.remove(rec)
             touched.add(job.chat_id)
             job.stored = media.index_files(job.files_dir)
             if store.safe_id(rec["id"]) in job.stored:
@@ -400,27 +447,26 @@ class Syncer:
             if attempts and pause:
                 pause()
             attempts += 1
-            kind = self._attempt(job, rec)
+            trouble = self._attempt(job, rec)
             used[job.chat_id] = (tried + 1, spent + _clock() - start)
-            in_a_row = in_a_row + 1 if kind in ("error", "timeout") else 0
-            if kind in ("network", "busy"):
-                job.waiting.append(rec)  # says nothing about the file: a later call tries again
-            if kind in OUTAGE or in_a_row >= ERRORS_IN_A_ROW:
-                healthy = False
+            if trouble:
                 break
-        stopped = any(job.stopped for job in jobs)
+        stopped = next((job.stopped for job in jobs if job.stopped), "")
         for job in jobs:
-            job.outage = False
-            if stopped and job.waiting:
-                job.stopped = True
+            if stopped and self._due(job):
+                job.stopped = stopped
+                _warn(job, stopped)
                 touched.add(job.chat_id)
             if job.chat_id in touched:
                 self._save(job)
             elif store.UNREPORTED in job.state:
                 self._reported(job)
             job.summary.update(self._summary(job))
-        self.later = [] if stopped else [job for job in jobs if job.waiting]
-        return healthy
+            job.served -= job.tried  # LINE's answer is known now
+            job.tried.clear()
+            job.waiting = [rec for rec in job.waiting if self._open(job, rec)]
+        self.later = [job for job in jobs if job.waiting]
+        return trouble
 
     # ------------------------------------------------------------ one chat
 
@@ -456,6 +502,7 @@ class Syncer:
 
         archived = [(_time(r), r["id"]) for r in existing if _time(r) > 0]
         page = self.fetch(chat_id, max(archived) if archived else None)
+        self.trouble, self._errors = "", 0  # LINE has answered
         fetched = page.messages
         warnings += page.warnings
         if not fetched and chat_dir is None:
@@ -529,7 +576,14 @@ class Syncer:
                 }
             ) from exc
 
-        # --- messages.jsonl (truth) first
+        # --- messages.jsonl (truth) first; before it, the note that nobody has seen the new ones
+        unreported = state.pop(store.UNREPORTED, None)
+        carried = set(unreported) if isinstance(unreported, list) else set()
+        new_ids = {*merged.new_ids, *(r["id"] for r in records if r["id"] in carried)}
+        if merged.new_ids:
+            store.write_json(
+                chat_dir / store.STATE_NAME, {**state, store.UNREPORTED: sorted(new_ids)}
+            )
         jsonl = chat_dir / store.JSONL_NAME
         if merged.changed or (merged.new_ids and not jsonl.is_file()):
             store.write_jsonl(jsonl, records)
@@ -579,9 +633,6 @@ class Syncer:
                 )
             warnings.append(f"possible gap: {why}")
 
-        known_ids = {r["id"] for r in records}
-        unreported = state.pop(store.UNREPORTED, None)
-        carried = unreported if isinstance(unreported, list) else []
         job = Job(
             chat_id=chat_id,
             name=chat_name,
@@ -593,7 +644,7 @@ class Syncer:
             merged=merged,
             warnings=warnings,
             served={r["id"] for r in fetched if media.kind_of(r)},
-            new_ids={*merged.new_ids, *(i for i in carried if i in known_ids)},
+            new_ids=new_ids,
             self_mid=live_mid,
             times=sorted(_time(r) for r in records if not r.get("possibly_unsent_at")),
             gap=gap,
@@ -604,29 +655,20 @@ class Syncer:
         job.stored = media.index_files(job.files_dir)
 
         # --- attachments: those of the new messages now, what earlier syncs left out afterwards
-        new = {*job.new_ids, *self.arrived}
-        first = [r for r in fetched if r["id"] in new and self._wanted(job, r)]
         # Without any served message nothing older can be found either; and under a chat ID that a
         # login change replaced, "not found" would wrongly be final for the new ID.
-        taken = {r["id"] for r in first}
-        job.waiting = [
-            r for r in records if fetched and r["id"] not in taken and self._wanted(job, r)
-        ]
-        if first or job.waiting:
+        job.waiting = [r for r in records if fetched and self._open(job, r)]
+        new = {*job.new_ids, *self.arrived}
+        first = [r for r in self._due(job) if r["id"] in new and r["id"] in job.served]
+        if self._due(job):
             # Downloads can take minutes. If this process is killed meanwhile, the messages are
             # readable, and the next sync still reports them as new.
             self._save(job, finished=False)
-        in_a_row = 0
-        for index, rec in enumerate(first):
+        for rec in sorted(first, key=lambda r: (_tried_at(job, r), _time(r))):
             job.stored = media.index_files(job.files_dir)
-            if store.safe_id(rec["id"]) in job.stored:
-                continue
-            kind = self._attempt(job, rec)
-            in_a_row = in_a_row + 1 if kind in ("error", "timeout") else 0
-            if kind in OUTAGE or in_a_row >= ERRORS_IN_A_ROW:
-                job.outage = True
-                rest = first[index if kind in ("network", "busy") else index + 1 :]
-                job.waiting = rest + job.waiting
+            if store.safe_id(rec["id"]) not in job.stored:
+                self.trouble = self._attempt(job, rec)
+            if self.trouble:
                 break
         emoji_warnings = emoji.ensure(
             root,
@@ -635,7 +677,7 @@ class Syncer:
             download=opts.download and cfg.download_line_emoji,
         )[1]
         warnings += emoji_warnings
-        self._save(job, finished=not (self.defer_catch_up or job.waiting))
+        self._save(job, finished=not (self.defer_catch_up or self._due(job)))
         job.summary = self._summary(job)
         self.later.append(job)
         if not self.defer_catch_up:
@@ -648,25 +690,27 @@ class Syncer:
 
         Both files are read again first: watch.py may have added messages during the downloads.
         ``finished`` False: the summary has not been returned yet, so the new messages are noted
-        as unreported.
+        as unreported. An error while writing is raised the first time and a warning afterwards.
         """
         root = self.config.archive_root
         if not job.chat_dir.is_dir():
             return  # deleted by the user in the meantime
         records, _ = store.read_jsonl(job.chat_dir / store.JSONL_NAME)
-        if job.summary or job.missing:  # not the first time: the file has this run's state
+        again = bool(job.missing)
+        if again:  # the file has this run's state, or that of a later sync
             job.state = store.read_state(job.chat_dir / store.STATE_NAME, job.chat_id)
         state = job.state
         job.stored = media.index_files(job.files_dir)
         self._note_missing(job, records)
 
         newest = max(records, key=_time, default=None)
-        store.note_self_mid(state, job.self_mid)
+        if not again:
+            store.note_self_mid(state, job.self_mid)
+            state["name"] = job.name
+            state["self_mid"] = job.self_mid or state.get("self_mid")
+            state["last_sync_at"] = job.now_iso  # when LINE was read, not when a file was fetched
         state.update(
             {
-                "name": job.name,
-                "self_mid": job.self_mid or state.get("self_mid"),
-                "last_sync_at": job.now_iso,
                 "newest_message_id": newest["id"] if newest else None,
                 "newest_created_time": _time(newest) if newest else None,
             }
@@ -680,7 +724,7 @@ class Syncer:
             chat_id=job.chat_id,
             chat_name=job.name,
             names=names.with_former_self(job.names, state),
-            self_mid=state["self_mid"],  # the stored one when whoami failed
+            self_mid=state.get("self_mid"),  # the stored one when whoami failed
             files=job.stored,
             failures=state["failed_files"],
             gaps=[
@@ -692,8 +736,17 @@ class Syncer:
             quiet_gap_days=self.config.render_quiet_gap_days,
             emoji=emoji.render_info(root, emoji_index),
         )
-        store.atomic_write_text(job.chat_dir / store.MD_NAME, rendered.text)
-        store.write_json(job.chat_dir / store.STATE_NAME, state)
+        try:
+            store.atomic_write_text(job.chat_dir / store.MD_NAME, rendered.text)
+            store.write_json(job.chat_dir / store.STATE_NAME, state)
+        except OSError as exc:
+            if not again:
+                raise
+            _warn(
+                job,
+                f"could not update {store.MD_NAME} and {store.STATE_NAME} after the downloads "
+                f"({exc.strerror or exc}): solve that, then sync this chat again",
+            )
         job.total = len(records)
         job.first_new = min(
             (rendered.first_line[i] for i in job.new_ids if i in rendered.first_line),
@@ -705,7 +758,8 @@ class Syncer:
         path = job.chat_dir / store.STATE_NAME
         job.state = store.read_state(path, job.chat_id)
         if job.state.pop(store.UNREPORTED, None) is not None:
-            store.write_json(path, job.state)
+            with suppress(OSError):  # they are then reported once more
+                store.write_json(path, job.state)
 
     def _note_missing(self, job: Job, records: list[dict[str, Any]]) -> None:
         """Every attachment without a file gets a record in `failed_files` that says why."""
@@ -714,7 +768,6 @@ class Syncer:
         failures = {
             k: v for k, v in job.state["failed_files"].items() if k in ids and isinstance(v, dict)
         }
-        failures.update(job.outcomes)
         job.state["failed_files"] = failures
         missing: dict[str, Any] = {"count": 0, "reasons": {}, "oldest": None, "lost": 0}
         left: list[tuple[int, str]] = []  # time, why: not tried though the user's settings want it
@@ -726,7 +779,7 @@ class Syncer:
             failure = failures.get(mid) or {}
             reason = failure.get("reason") or "error"
             pending = media.should_retry(failure, opts.max_bytes, served=mid in job.served)
-            if pending and mid not in job.outcomes:
+            if pending and mid not in job.tried:
                 switched_off = kind not in cfg.download_types
                 gone = self._out_of_reach(job, rec)
                 if gone and switched_off and store.untried(failure) and reason not in media.LOST:
@@ -822,6 +875,21 @@ class Syncer:
 def _time(record: dict[str, Any] | None) -> int:
     value = (record or {}).get("created_time")
     return value if isinstance(value, int) and not isinstance(value, bool) else 0
+
+
+def _failure(job: Job, record: dict[str, Any]) -> dict[str, Any] | None:
+    return job.state["failed_files"].get(record["id"])
+
+
+def _tried_at(job: Job, record: dict[str, Any]) -> str:
+    """For sorting: attachments that were never tried come first."""
+    failure = _failure(job, record)
+    return "" if store.untried(failure) else str(failure.get("at") or "0")
+
+
+def _warn(job: Job, warning: str) -> None:
+    if warning not in job.warnings:
+        job.warnings.append(warning)
 
 
 def _id_key(message_id: str) -> tuple[int, str]:
@@ -1038,6 +1106,8 @@ def main(argv: list[str] | None = None) -> int:
     except Exception as exc:  # noqa: BLE001 - never lose the summaries of what was synced
         problems.append(f"fetching attachments that earlier syncs left out failed: {exc}")
         runner.log(f"warning: {problems[-1]}")
+        for job in syncer.later:
+            syncer._reported(job)
     runner.emit(
         {
             "all": True,

@@ -7,7 +7,7 @@ import json
 import shutil
 import threading
 import time
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from linecore import store
@@ -69,7 +69,7 @@ class FakeSyncer:
         self.later = []
 
     def catch_up(self, *, files, seconds, pause):
-        return True
+        return ""
 
     def self_mid(self):
         self.asked += 1
@@ -1329,6 +1329,92 @@ def test_an_outage_delays_the_next_step(archive_root, fake_line):
     fake_line.scenario(base_rules(download_rule(11), download_rule(12)))
     loop.flush()  # both are fetched, also the one that met the outage
     assert downloads(fake_line) == ["12", "11"] and not loop.flush_due()
+
+
+@pytest.mark.parametrize(
+    ("stderr", "kind"),
+    [
+        ("line: secure storage is locked", "storage_unavailable"),
+        ("line: no saved LINE session; run line login", "not_logged_in"),
+    ],
+)
+def test_the_backlog_survives_a_login_or_storage_error(archive_root, fake_line, stderr, kind):
+    loop, folder, _ = catch_up_loop(archive_root, fake_line, count=5)
+    working = base_rules(*[download_rule(11 + i) for i in range(5)])
+    code = 69 if kind == "storage_unavailable" else 1
+    broken = rule(prefix=["download"], exit=code, stderr=stderr)
+    fake_line.scenario(base_rules(broken, messages_rule([aged(msg(90, 0), 0)])))
+    loop.flush()
+    assert downloads(fake_line) == ["11"]
+    assert any(kind in line and "10 minutes" in line for line in loop.said)
+    fake_line.scenario(working)
+    loop.test_clock.sleep(watch.CATCH_UP_EVERY)
+    assert not loop.flush_due()
+    loop.test_clock.sleep(watch.CATCH_UP_RETRY)
+    for _ in range(2):
+        assert loop.flush_due()
+        loop.flush()
+        loop.test_clock.sleep(watch.CATCH_UP_EVERY)
+    assert downloads(fake_line) == ["11", "12", "13", "14", "15"] and not loop.flush_due()
+    assert store.read_state(folder / "state.json", CHAT)["failed_files"] == {}
+
+
+def test_a_video_line_is_still_processing_is_tried_again(archive_root, fake_line):
+    loop, folder, fresh = catch_up_loop(archive_root, fake_line, count=0)
+    processing = "line: LINE is still processing this attachment; try again later"
+    window = messages_rule([aged(msg(90, 0), 0.1), fresh])
+    broken = rule(prefix=["download"], exit=1, stderr=processing)
+    fake_line.scenario(base_rules(broken, window))
+    loop.handle_event(event(fresh))
+    for _ in range(30):  # half an hour, without any other message
+        if loop.flush_due():
+            loop.flush()
+        loop.test_clock.sleep(watch.CATCH_UP_EVERY)
+    assert downloads(fake_line) == ["80", "80"]  # one free retry, then it waits 6 hours
+
+    path = folder / "state.json"
+    state = store.read_state(path, CHAT)
+    assert state["failed_files"]["80"]["tries"] == 2
+    state["failed_files"]["80"]["at"] = aged_iso(7)
+    store.write_json(path, state)
+    fake_line.scenario(base_rules(download_rule(80)))
+    loop.flush()
+    assert downloads(fake_line) == ["80"] and loop.stats.chats_synced == 1
+    loop.test_clock.sleep(watch.CATCH_UP_EVERY)
+    assert not loop.flush_due()
+
+
+def test_a_message_that_is_not_found_is_asked_for_once(archive_root, fake_line):
+    loop, _, fresh = catch_up_loop(archive_root, fake_line, count=0)
+    gone = "line: Message was not found in available history of the selected chat (300 messages)."
+    broken = rule(prefix=["download"], exit=1, stderr=gone)
+    fake_line.scenario(base_rules(broken, messages_rule([aged(msg(90, 0), 0.1), fresh])))
+    loop.handle_event(event(fresh))
+    for _ in range(5):
+        loop.flush()
+        loop.test_clock.sleep(watch.CATCH_UP_EVERY)
+    assert downloads(fake_line) == ["80"] and not loop.flush_due()
+
+
+def aged_iso(hours):
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - hours * 3600))
+
+
+def test_a_late_step_uses_its_own_time(archive_root, fake_line):
+    loop, folder, _ = catch_up_loop(archive_root, fake_line, count=4)
+    loop.flush()
+    (job,) = loop._catching_up.later
+    job.now -= timedelta(hours=9)  # the full sync was 9 hours ago ...
+    path = folder / "state.json"
+    later = "2099-01-01T00:00:00Z"  # ... and another one has run since
+    store.write_json(path, {**store.read_state(path, CHAT), "last_sync_at": later})
+    broken = rule(prefix=["download"], exit=1, stderr="line: LINE command deadline exceeded")
+    fake_line.scenario(base_rules(broken))
+    loop.test_clock.sleep(watch.CATCH_UP_EVERY)
+    loop.flush()
+    state = store.read_state(path, CHAT)
+    assert state["failed_files"]["14"]["at"] >= aged_iso(1)
+    assert state["last_sync_at"] == later
 
 
 def test_new_photos_that_meet_an_outage_are_fetched_later(archive_root, fake_line):

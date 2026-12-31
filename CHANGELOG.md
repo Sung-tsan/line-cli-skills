@@ -18,7 +18,12 @@ All notable changes to this project are documented here. Format based on
   fake `line` only.
 - One attachment that cannot be fetched no longer holds up the others: only a login, storage or network
   problem, `busy`, or three unexplained errors or timeouts in a row end the downloads. One that keeps
-  failing is tried again after 6, 12, 24 and 48 hours instead of by every sync.
+  failing is tried again after 6, 12, 24 and 48 hours instead of by every sync. A download during which
+  the sync was killed counts as failed (`interrupted`), so the same slow file does not stop every sync.
+- A full disk or an unwritable `files/` folder during a download (`archive_unwritable`) no longer ends
+  `sync.py` without a summary.
+- A file whose own name ends in `.part` is saved as `.bin`. As `.part` it was taken for an unfinished
+  download and loaded again by later syncs.
 - `messages.md` and `state.json` are also written before the downloads, and the next sync reports the
   new messages of a sync that was killed. Messages that `watch.py` adds during the downloads are no
   longer missing from `messages.md`, and two overlapping syncs do not save the same file twice (except
@@ -38,7 +43,8 @@ All notable changes to this project are documented here. Format based on
   lost are only counted.
 - `watch.py` fetches attachments that earlier syncs left out in small steps while nothing else waits
   (at most 3 a minute, with pauses for a `send`), not when it is being stopped, and logs what it
-  fetched and what is still missing.
+  fetched and what is still missing. After a login, storage or network error it goes on 10 minutes
+  later, and it also repeats a download that failed for now (a video LINE is still processing).
 
 ### Changed
 - `new_files` can contain attachments of older messages, also when `new_messages` is 0.

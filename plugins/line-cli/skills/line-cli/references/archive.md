@@ -114,7 +114,7 @@ sync.py --all [same options]
   labels change the LINE emoji form: see "LINE emoji cache and emoji.py".
   Markers: `(possibly unsent)` after a message, and a `> ⚠ Possible gap ...` quote between messages.
 - File extensions: content type 1 `.jpg`, 2 `.mp4`, 3 `.m4a`, 14 the sanitized extension of
-  `file_name` (`.bin` if none). The first bytes of the file then correct the extension for jpg,
+  `file_name` (`.bin` if none, and for `.part`, which marks a download in progress). The first bytes of the file then correct the extension for jpg,
   png, gif, webp, mp4, m4a and pdf. An existing file is never overwritten (a `-1` suffix is added).
 
 ## When IDs change
@@ -363,16 +363,18 @@ LINE still has it.
    `messages CHAT --limit 100 --show-ids` (text) call maps message IDs to display names; they are
    stored in `contacts.json` like any other name. `--all` also names folders of active chats from
    `chats --limit 0 --show-ids`.
-2. Merge by message ID: new IDs are appended, known IDs refreshed. Nothing is ever deleted.
+2. Merge by message ID: new IDs are appended, known IDs refreshed. Nothing is ever deleted. From
+   just before that until the run is finished, `unreported` in `state.json` holds the IDs of the new
+   messages: if the process is killed, the next sync counts them in `new_messages`.
 3. Rewrite `messages.md` and `state.json` (atomically: temp file, then rename) if there is anything to
-   download, because downloads can take minutes. Until the run is finished, `unreported` in
-   `state.json` holds the IDs of its new messages: if the process is killed, the next sync counts them
-   in `new_messages`.
+   download, because downloads can take minutes.
 4. Download the attachments of the new messages whose type is allowed, then catch up on those that
    earlier syncs left out (next section).
    Permanent failures (`expired`, `external`, `too_large`) are recorded in `state.json` and not
    retried; transient ones (for example `processing`, network) are tried again by later syncs. A login
-   or storage problem stops the downloads; what is left is noted as `stopped`, not as failed.
+   or storage problem stops the downloads; what is left is noted as `stopped`, not as failed. So does
+   a file that cannot be written (`archive_unwritable`: disk full, no permission); the summary still
+   comes, with a warning.
 5. Rewrite both files again, from what is on disk then.
 
 Video and audio are not transcribed during sync; use `media-digest` on a single file when needed.
@@ -386,7 +388,7 @@ saved any more.
 - Every sync leaves a record in `failed_files` of `state.json` for each archived attachment that has
   no file, whether or not it was in the fetched pages. Besides the failures of real attempts, `reason`
   can be: `no_download`, `type_excluded` (`download.types`, or `--types`: then with `this_run_only`),
-  `stopped` (a login or storage problem ended the downloads), `queued` (over the limit below, or an
+  `stopped` (a login, storage or disk problem ended the downloads), `queued` (over the limit below, or an
   outage) or `aged_out` (never saved, more than 15 days old: 14 plus a day of margin). `was` keeps
   the reason of an earlier real attempt or, once it is too late, why it had not been tried. `tries`
   counts the failed attempts. Archives written by older versions, which kept no such record, are
@@ -399,10 +401,13 @@ saved any more.
   which LINE has probably dropped. No new download starts after 60 seconds per chat or 300 per run.
   `--no-download`, the types and the size limit apply as usual. Nothing is asked for when LINE
   returned no message at all for the chat, or when the message is marked possibly unsent.
-- A failure of one attachment does not end the catch-up. A login or storage problem, a network
-  error, `busy`, or three unexplained errors or timeouts in a row do.
+- A failure of one attachment does not end the catch-up. A login, storage or disk problem, a network
+  error, `busy`, or three unexplained errors or timeouts in a row do. When that happens to the
+  attachments of new messages, there is no catch-up either, unless `--all` synced another chat after it.
 - An attachment that keeps failing (`processing`, `error`, `timeout`, ...) is tried again by the next
-  sync, then after 6, 12, 24 and 48 hours. Network errors and `busy` do not count.
+  sync, then after 6, 12, 24 and 48 hours. Network errors and `busy` do not count. `interrupted` does:
+  it is noted before each download and stays when the process is killed during it, so the next sync
+  tries the others first.
 - `undecryptable` (this login has no key for it, or the data is damaged) is final after two attempts,
   `message_not_found` and `lookup_incomplete` (more than 1000 newer messages) after one, unless the
   message is in the pages just read. A lookup that only ran out of time is tried again.
