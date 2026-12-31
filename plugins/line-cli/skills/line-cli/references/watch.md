@@ -166,7 +166,8 @@ An entry is also skipped when its lookup did not complete (a search failed), eve
 exactly that name. This is not silent: at start one notification names those entries (not with
 `--no-notify`), and the final JSON summary lists them in `skipped_entries`
 (`[{"list": "VIP" | "archive", "entry": NAME}]`, empty when none). The notification is a toast on
-Windows and only a stderr log line elsewhere. Put the full chat ID in the config, or restart watch.
+Windows; elsewhere, or if the toast fails, only a log line that starts with `warning: ` (stderr or
+`--log FILE`), so nothing appears on screen. Put the full chat ID in the config, or restart watch.
 
 A notification is shown for a `message` event that is an incoming message of a VIP chat: not sent
 by the user (operation type 25, or `from` equal to the user's own MID), not older than 15 minutes

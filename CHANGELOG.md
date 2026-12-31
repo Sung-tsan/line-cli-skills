@@ -41,7 +41,9 @@ now pins v0.9.2 (and also knows v0.9.1). Nothing was run live on v0.9.2.
   writes nothing; `broadcast.py` lists the entry as `incomplete`, also with zero hits; `watch.py`
   skips the name entry, sends one notification naming it (a toast on Windows, a log line elsewhere)
   and adds `skipped_entries` to its final summary. On an account where `chats --search` always
-  fails, every name lookup is now `incomplete`: use full chat IDs.
+  fails, every name lookup is now `incomplete`: use full chat IDs. The log line for skipped entries
+  starts with `warning: `, not `[VIP] `, and the "searched active chats only" warning now names the
+  kind of failure (for example `busy`) instead of always blaming upstream.
 - Fork housekeeping: CONTRIBUTING gives the commit-author rule for the `Sung-tsan` fork and adds
   "Fork notes".
 

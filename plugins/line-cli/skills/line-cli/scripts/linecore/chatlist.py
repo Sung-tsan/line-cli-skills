@@ -20,7 +20,6 @@ from . import runner
 from .config import Config
 
 UNNAMED = "(name unavailable)"
-FALLBACK_WARNING = "searched active chats only (line chats --search failed upstream)"
 LIST_ARGV = ["chats", "--limit", "0", "--show-ids"]
 
 _ROW = re.compile(
@@ -72,6 +71,11 @@ def fetch_active_chats(
     result = runner.run_line(LIST_ARGV, config=config, binary=binary)
     rows = parse_chat_list(result.text or "") if result.ok else []
     return rows, result
+
+
+def fallback_warning(kind: str) -> str:
+    """The warning for a listing used instead of a `chats --search` that failed with ``kind``."""
+    return f"searched active chats only (`line chats --search` failed: {kind})"
 
 
 def named_only(rows: list[dict[str, Any]]) -> dict[str, str]:

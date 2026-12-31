@@ -263,17 +263,19 @@ class Notifier:
         self._run = run
         self._emit = emit
 
-    def notify(self, title: str, body: str, *, fallback: str | None = None) -> bool:
+    def notify(
+        self, title: str, body: str, *, fallback: str | None = None, prefix: str = "[VIP] "
+    ) -> bool:
         """Show a toast. Returns True when a toast was shown, False when the log was used.
 
         The log fallback never contains message text: it is ``fallback`` (the caller passes the
         chat and sender only) or just the chat title. The preview in ``body`` only goes to the
-        toast.
+        toast. ``prefix`` starts that log line; ``[VIP] `` is for new messages only.
         """
         title, body = _CONTROL.sub(" ", title), _CONTROL.sub(" ", body)
         if self.windows and self._toast(title, body):
             return True
-        self._emit("[VIP] " + _CONTROL.sub(" ", fallback or title))
+        self._emit(prefix + _CONTROL.sub(" ", fallback or title))
         return False
 
     def _toast(self, title: str, body: str) -> bool:
@@ -934,7 +936,7 @@ def notify_skipped(notifier: Notifier, skipped: list[dict[str, str]]) -> None:
     """One notification naming the entries watch is not covering, so silence is not misread."""
     names = ", ".join(f"{item['list']} {item['entry']!r}" for item in skipped)
     text = f"not watching by name (chat lookup failed): {names}. Use full chat IDs or restart."
-    notifier.notify("LINE watch: entries skipped", text, fallback=text)
+    notifier.notify("LINE watch: entries skipped", text, fallback=text, prefix="warning: ")
 
 
 # ---------------------------------------------------------------- command line

@@ -154,7 +154,7 @@ def resolve_name(
                 ],
                 command=results["chats"].command,
             )
-            warnings.append(chatlist.FALLBACK_WARNING)
+            warnings.append(chatlist.fallback_warning(lost["chats"]["kind"]))
             lost["chats"]["active_only"] = True
     failures = {s: r for s, r in results.items() if not r.ok}
     if len(failures) == len(results):

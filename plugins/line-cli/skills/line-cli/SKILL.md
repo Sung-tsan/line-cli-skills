@@ -439,7 +439,9 @@ python "<SKILL_DIR>/scripts/watch.py" [--archive NAME_OR_ID ...] [--vip NAME_OR_
   an 80-character preview; elsewhere, or if the toast fails, one line (chat and sender, never the
   message text) goes to stderr or the log. A name must match exactly one chat by its exact
   name; a partial match or several matches skip the entry with a warning (use the exact name or
-  the full chat ID). A VIP chat that is not
+  the full chat ID). A name (VIP or `--archive`) whose lookup was incomplete is skipped too: check
+  `skipped_entries` in the summary, tell the user those chats are not covered, and use the full
+  chat ID. Outside Windows the notice at start is only a log line. A VIP chat that is not
   archived still notifies, and nothing is written to disk for it. The preview puts chat text on the
   screen: tell the user.
 - **Running it for real** means a process that outlives this conversation. On Windows start it
@@ -458,7 +460,7 @@ python "<SKILL_DIR>/scripts/watch.py" [--archive NAME_OR_ID ...] [--vip NAME_OR_
   and send again only after the user confirms that attempt again. Do not retry on your own, and
   do not stop `watch.py` just for this.
 - Ctrl-C (or `--duration`) stops it cleanly and prints a JSON summary (`messages_archived`, `gaps`,
-  `restarts`, ...). Message text is never logged.
+  `restarts`, `skipped_entries`, ...). Message text is never logged.
 
 ## References (read when needed)
 

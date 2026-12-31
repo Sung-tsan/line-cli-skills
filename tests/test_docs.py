@@ -116,3 +116,15 @@ def test_documented_line_version_matches_pin():
 )
 def test_no_stale_claims_about_the_pinned_line(name, stale):
     assert stale not in (ROOT / name).read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("suffix", ["", ".zh-TW", ".ja", ".th"])
+def test_guide_says_the_skipped_vip_notice_is_windows_only(suffix):
+    text = (ROOT / "docs" / f"GUIDE{suffix}.md").read_text(encoding="utf-8")
+    (row,) = [r for r in text.splitlines() if r.startswith("|") and "VIP" in r and "ID" in r]
+    assert "Windows" in row and "macOS" in row and "Linux" in row
+
+
+def test_skill_tells_the_agent_to_check_skipped_entries():
+    skill = ROOT / "plugins" / "line-cli" / "skills" / "line-cli" / "SKILL.md"
+    assert skill.read_text(encoding="utf-8").count("`skipped_entries`") >= 2

@@ -72,7 +72,7 @@ class RecordingNotifier:
         self.shown: list[tuple[str, str]] = []
         self.fallbacks: list[str | None] = []
 
-    def notify(self, title, body, *, fallback=None):
+    def notify(self, title, body, *, fallback=None, prefix="[VIP] "):
         self.shown.append((title, body))
         self.fallbacks.append(fallback)
         return True
@@ -398,6 +398,15 @@ def test_main_notifies_about_entries_skipped_by_an_incomplete_lookup(
     assert out["skipped_entries"] == [{"list": what, "entry": "Team"}]
     ((_title, body),) = notifier.shown
     assert f"{what} 'Team'" in body and f"{what} 'Team'" in notifier.fallbacks[0]
+
+
+def test_skipped_entries_log_line_is_not_labelled_as_a_vip_message():
+    logs = []
+    notifier = watch.Notifier(windows=False, emit=logs.append)
+    watch.notify_skipped(notifier, [{"list": "archive", "entry": "Team"}])
+    (line,) = logs
+    assert line.startswith("warning: not watching by name") and "archive 'Team'" in line
+    assert "[VIP]" not in line
 
 
 def test_main_no_notify_still_reports_skipped_entries(fake_line, archive_root, capsys, monkeypatch):

@@ -192,6 +192,8 @@ def test_resolve_busy_twice_is_incomplete_retryable(fake_line, waits):
     payload, code = lineq.resolve_name("Alice")
     assert code == 3 and payload["status"] == "incomplete" and payload["retryable"] is True
     assert payload["failed_searches"] == [{"source": "chats", "kind": "busy", "active_only": True}]
+    (warning,) = payload["warnings"]  # must not call a held session lock an upstream failure
+    assert "active chats only" in warning and "busy" in warning and "upstream" not in warning
     assert waits.count(lineq.RESOLVE_BUSY_WAIT) == 1
 
 
