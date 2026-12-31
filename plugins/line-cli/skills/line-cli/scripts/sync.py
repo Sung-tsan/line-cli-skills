@@ -273,12 +273,15 @@ class Syncer:
             if unresolved and all(self._cache.get(m, {}).get("name") for m in unresolved):
                 warnings = [w for w in warnings if w not in name_warnings]
         name_by_mid = names.name_map(self._cache)
-        fresh_name = name_hint or (name_by_mid.get(chat_id) if chat_id[:1].lower() == "u" else None)
+        contact = self._cache.get(chat_id, {}) if chat_id[:1].lower() == "u" else {}
+        # a kept (stale) contact name may be older than the name the archive already has
+        fresh_name = name_hint or (None if contact.get("stale") else contact.get("name"))
         if not fresh_name and not state.get("name"):  # name unknown: look it up, else id-only
             fresh_name = self.active_name(chat_id)
         chat_name = fresh_name or state.get("name")
         if not chat_name and chat_dir is not None:
             chat_name = store.folder_label(chat_dir, chat_id)
+        chat_name = chat_name or contact.get("name")
 
         # --- folder (keyed by ID; only the name part of the folder changes on a rename)
         wanted = store.folder_name(chat_id, chat_name) if chat_name else None
@@ -412,7 +415,7 @@ class Syncer:
             chat_id=chat_id,
             chat_name=chat_name,
             names=names.with_former_self(name_by_mid, state),
-            self_mid=self.self_mid(),
+            self_mid=state["self_mid"],  # the stored one when whoami failed
             files=stored,
             failures=state["failed_files"],
             gaps=[

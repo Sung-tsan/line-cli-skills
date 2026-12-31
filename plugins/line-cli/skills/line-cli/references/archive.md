@@ -113,11 +113,19 @@ sync.py --all [same options]
 
 A different login channel (LINE for Chrome to LEGY) gives every chat and every sender, the user
 included, a new ID; message IDs stay the same. Archived messages keep the sender IDs they were saved
-with, so an archive can hold both kinds. Two rules keep it readable:
+with.
+
+Archives are keyed by chat ID, so a sync under the new chat ID starts a new, separate folder. The
+folder under the old ID is not continued and gets no new messages until it is re-bound to the new ID
+(the ID in the folder name and `chat_id` in `state.json`). Until then neither folder is the whole
+history: look for a second folder with the same chat name and say so when reporting.
+
+A re-bound archive holds both kinds of sender ID. Two rules keep it readable:
 
 - A known name in `contacts.json` is never replaced by an empty one. When LINE no longer resolves an
   ID, the last name stays, the entry is marked `"stale": true`, and the ID is asked again after a week.
   If that sender wrote in the pages a sync just fetched, the name is also re-read from the chat text.
+  A stale name never replaces the name a direct chat's archive already has.
 - When sync or `watch.py` sees that the live `self_mid` differs from the one in `state.json`, the
   stored one moves to `former_self_mids`. `messages.md` and `thread.py` show both as `Me`. The key is
   absent when the ID never changed. It cannot be filled in afterwards if `self_mid` was already

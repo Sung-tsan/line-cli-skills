@@ -445,6 +445,65 @@ def test_failed_whoami_keeps_the_self_ids(fake_line, archive_root, capsys):
     run_sync(capsys, CHAT)
     state = store.read_state(folder / "state.json", CHAT)
     assert state["self_mid"] == OLD_ME and "former_self_mids" not in state
+    assert "**Me**: old mine" in (folder / "messages.md").read_text(encoding="utf-8")
+
+
+def test_failed_whoami_after_the_change_still_labels_both_own_ids(fake_line, archive_root, capsys):
+    folder = _rebound_archive(archive_root)
+    window = [msg(3, 2, "new mine", ME)]
+    live = {ME: "Owner"}
+    fake_line.scenario(base_rules(messages_rule(window), names=live))
+    run_sync(capsys, CHAT)
+    whoami = rule(["whoami", "--json"], exit=1, stderr="line: LINE request failed")
+    fake_line.scenario([whoami, *base_rules(messages_rule(window), names=live)])
+    run_sync(capsys, CHAT)
+    md = (folder / "messages.md").read_text(encoding="utf-8")
+    assert "**Me**: old mine" in md and "**Me**: new mine" in md
+    state = store.read_state(folder / "state.json", CHAT)
+    assert state["self_mid"] == ME and state["former_self_mids"] == [OLD_ME]
+
+
+@pytest.mark.parametrize(
+    ("folder_part", "state_name", "expected"),
+    [
+        ("NewName__", "NewName", "NewName"),  # the archive already knows a newer name
+        ("NewName__", None, "NewName"),  # only the folder does
+        ("", None, "OldName"),  # nothing better is known
+    ],
+)
+def test_kept_contact_name_never_renames_a_direct_chat_back(
+    fake_line, archive_root, capsys, folder_part, state_name, expected
+):
+    peer = "u" + "7" * 32
+    folder = archive_root / f"{folder_part}{peer}"
+    store.write_jsonl(folder / "messages.jsonl", [msg(1, 0, "mine", ME)])
+    store.write_json(folder / "state.json", {**store.new_state(peer), "name": state_name})
+    _contacts(archive_root, **{peer: {"name": "OldName", "ts": WEEK_AGO}})
+    fake_line.scenario(
+        [
+            rule(prefix=["contacts", "--mid"], stdout=[{"mid": peer, "status": "unavailable"}]),
+            *base_rules(messages_rule([msg(2, 1, "mine too", ME)], chat=peer)),
+        ]
+    )
+    for _ in range(2):  # the second sync reads the entry the first one marked stale
+        code, _out = run_sync(capsys, peer)
+        assert code == 0
+        kept = archive_dir(archive_root, peer)
+        assert kept.name == f"{expected}__{peer}"
+        assert store.read_state(kept / "state.json", peer)["name"] == expected
+    assert _cached(archive_root)[peer]["stale"] is True
+
+
+def test_new_chat_id_starts_a_new_folder(fake_line, archive_root, capsys):
+    """What archive.md says about an archive that was not re-bound to the new chat ID."""
+    old = archive_root / f"Family__{'C' + 'z' * 43}"
+    store.write_jsonl(old / "messages.jsonl", [msg(1, 0, "old hers", OLD_ALICE)])
+    before = (old / "messages.jsonl").read_bytes()
+    fake_line.scenario(base_rules(messages_rule([msg(2, 1, "new hers")])))
+    code, _out = run_sync(capsys, CHAT, "--name", "Family")
+    assert code == 0
+    assert [r["id"] for r in read_jsonl(archive_dir(archive_root) / "messages.jsonl")] == ["2"]
+    assert (old / "messages.jsonl").read_bytes() == before
 
 
 def test_unchanged_login_adds_no_state_key(fake_line, archive_root, capsys):
