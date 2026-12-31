@@ -44,7 +44,7 @@ now pins v0.9.2 (and also knows v0.9.1). Nothing was run live on v0.9.2.
   fails, every name lookup is now `incomplete`: use full chat IDs. The log line for skipped entries
   starts with `warning: `, not `[VIP] `, and the "searched active chats only" warning now names the
   kind of failure (for example `busy`) instead of always blaming upstream.
-- Fork housekeeping: CONTRIBUTING gives the commit-author rule for the `Sung-tsan` fork and adds
+- Fork housekeeping: CLAUDE.md and CONTRIBUTING give the commit-author rule for the `Sung-tsan` fork and adds
   "Fork notes".
 
 ## [0.4.0] - 2026-12-21

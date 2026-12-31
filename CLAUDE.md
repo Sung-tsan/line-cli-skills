@@ -18,11 +18,11 @@ Every commit that changes behavior must update the user docs **in the same commi
 
 ## Conventions
 
-- Commit author email: `27921307+timliudev@users.noreply.github.com`. Never any other email.
+- Commit author email: upstream commits use `27921307+timliudev@users.noreply.github.com`. Commits made in the `Sung-tsan` fork use the fork owner's own GitHub noreply address instead (never the upstream author's). `author` in `plugin.json` stays the upstream author.
 - SKILL.md and `references/` are written in English.
 - Skills must stay agent-neutral (open Agent Skills format): never write `${CLAUDE_SKILL_DIR}` in commands, use `<SKILL_DIR>/scripts/...` (the one `SKILL_DIR:` line per SKILL.md is the only place the variable appears; `tests/test_skill_portability.py` enforces it), and name Claude Code tools only as a parenthetical ("Claude Code: Read").
 - Python is stdlib-only, `requires-python >=3.11`; ruff + pytest must pass.
 - Never put private chat data (archives, `*.digest/`, screenshots of chats) in the repo.
 - Never commit secrets; config stores environment variable names only.
 - Write actions toward LINE (send/react/unsend) always need explicit user confirmation, never auto-retry.
-- Verify with: `python -m pytest -q`, `ruff check .`, `claude plugin validate . --strict`.
+- Verify with: `LINE_CLI_READ_ONLY=1 python -m pytest -q` (the variable makes an installed `line` refuse writes if a test ever reaches it), `ruff check .`, `claude plugin validate . --strict`.
