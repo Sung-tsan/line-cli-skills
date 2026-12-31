@@ -19,7 +19,7 @@ import sys
 import time
 import unicodedata
 from collections.abc import Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -40,6 +40,10 @@ BOOL_FLAGS = frozenset({"stdin", "json", "show-ids", "require-e2ee"})
 
 # A chat nobody can recognise must not be approved because of a hiccup: rerun the dry run instead.
 TRANSIENT_KINDS = {"busy", "network", "timeout"}
+# line-cli v0.9.2 prints the same text for a lost connection and for a lookup LINE refuses
+# (internal/session/manager.go:633, :656); only --error-format=json tells them apart.
+UNEXPLAINED = "failed; check your connection and LINE account settings"
+DEADLINE = "LINE command deadline exceeded"
 # `line` cannot be used at all, so a preview would only delay the bad news.
 FATAL_KINDS = {
     "binary_missing",
@@ -395,12 +399,46 @@ def _error(result: runner.LineResult) -> dict[str, Any]:
     return {"kind": "bad_output", "message": "`line` returned no usable answer", "retryable": False}
 
 
+def _run_lookup(line_args: list[str], config: Config) -> runner.LineResult:
+    """One name lookup. A failure whose text hides the cause is asked again with JSON errors, so a
+    network problem is reported as transient. No explanation at all counts as a network problem."""
+    result = runner.run_line(line_args, config=config)
+    error = result.error
+    if error is None or error.kind != "error":
+        return result
+    if DEADLINE in error.message:
+        kind = "timeout"
+    elif UNEXPLAINED in error.message:
+        again = runner.run_line(["--error-format=json", *line_args], config=config)
+        if again.ok:
+            return again
+        detail = again.detail or {}
+        diagnostic = detail.get("diagnostic")
+        diagnostic = diagnostic if isinstance(diagnostic, dict) else {}
+        status = diagnostic.get("http_status")
+        if again.error and again.error.kind in TRANSIENT_KINDS:
+            kind = again.error.kind
+        elif detail.get("code") == "deadline_exceeded":
+            kind = "timeout"
+        elif (
+            not detail
+            or diagnostic.get("kind") in ("transport", "response_read")
+            or (isinstance(status, int) and (status == 429 or status >= 500))
+        ):
+            kind = "network"
+        else:  # LINE answered and refused: asking again would not help
+            return result
+    else:
+        return result
+    return replace(result, error=replace(error, kind=kind, retryable=True))
+
+
 def _lookup_chat(
     chat_id: str, config: Config
 ) -> tuple[str | None, dict[str, str], dict[str, Any] | None]:
     """``(chat name, member names, error)`` from one read. No name and no error: LINE has none."""
     if chat_id[0] in "uU":
-        result = runner.run_line(["contacts", "--mid", chat_id, "--json"], config=config)
+        result = _run_lookup(["contacts", "--mid", chat_id, "--json"], config)
         rows = result.data if isinstance(result.data, list) else []
         row = next((r for r in rows if isinstance(r, dict) and r.get("mid") == chat_id), None)
         if not result.ok or row is None:
@@ -409,7 +447,7 @@ def _lookup_chat(
             return None, {}, None
         name = names.effective_name(row)
         return (name, {chat_id: name}, None) if name else (None, {}, None)
-    result = runner.run_line(["members", chat_id, "--json"], config=config)
+    result = _run_lookup(["members", chat_id, "--json"], config)
     data = result.data if isinstance(result.data, dict) else {}
     chat = data.get("chat")
     if not result.ok or not isinstance(chat, dict) or chat.get("id") != chat_id:
@@ -454,11 +492,34 @@ def _lookup_reply(
 # ---------------------------------------------------------------- preview
 
 
-def _hidden(char: str) -> bool:
-    """Invisible or layout-changing. Not the zero-width joiner: emoji are built with it."""
-    if char in "\n\t\u200d":
+BLANK = "\u115f\u1160\u3164\uffa0\u2800"  # letters and symbols that are drawn as nothing
+EMOJI_MODIFIERS = "\ufe0f\U0001f3fb\U0001f3fc\U0001f3fd\U0001f3fe\U0001f3ff"
+
+
+def _emoji(char: str) -> bool:
+    """Good enough to recognise the neighbours of a joiner (the stdlib has no emoji table)."""
+    if not char or char in BLANK:
         return False
-    return unicodedata.category(char) in ("Cc", "Cf", "Zl", "Zp")
+    return char == "\u2194" or unicodedata.category(char) == "So"
+
+
+def _marked(text: str) -> list[tuple[str, bool]]:
+    """Every character, and whether it is invisible or layout-changing.
+
+    A zero-width joiner is fine only inside an emoji: after one (a skin tone or variation selector
+    may stand in between) and before the next.
+    """
+    out = []
+    for index, char in enumerate(text):
+        if char == "\u200d":
+            before = text[max(0, index - 3) : index].rstrip(EMOJI_MODIFIERS)
+            hidden = not (_emoji(before[-1:]) and _emoji(text[index + 1 : index + 2]))
+        else:
+            hidden = char in BLANK or (
+                char not in "\n\t" and unicodedata.category(char) in ("Cc", "Cf", "Zl", "Zp")
+            )
+        out.append((char, hidden))
+    return out
 
 
 def _code(char: str) -> str:
@@ -467,12 +528,15 @@ def _code(char: str) -> str:
 
 def visible(text: str, *, one_line: bool = False) -> str:
     """``text`` with hidden characters spelled out, so it cannot rearrange or fake the preview."""
-    return "".join(f"<{_code(c)}>" if _hidden(c) or (one_line and c in "\n\t") else c for c in text)
+    return "".join(
+        f"<{_code(c)}>" if hidden or (one_line and c in "\n\t") else c
+        for c, hidden in _marked(text)
+    )
 
 
 def _text_facts(text: str) -> dict[str, Any]:
     hidden: dict[str, int] = {}
-    for char in filter(_hidden, text):
+    for char in (c for c, is_hidden in _marked(text) if is_hidden):
         hidden[_code(char)] = hidden.get(_code(char), 0) + 1
     return {
         "content": text,
@@ -637,8 +701,13 @@ def render_display(data: dict[str, Any]) -> str:
         if text["hidden_characters"]:
             listed = ", ".join(f"{h['code']} x{h['count']}" for h in text["hidden_characters"])
             out.append(f"Hidden:     {listed} (shown below as <U+...>)")
-        out.append(f"Text:       {text['lines']} line(s), {text['utf16_units']} UTF-16 units")
+        out.append(
+            f"Text:       {text['lines']} line(s), {text['utf16_units']} UTF-16 units "
+            '(each line is shown after "| ")'
+        )
         body = text["content"].rstrip("\n")
         newlines = len(text["content"]) - len(body)
-        out += ["-----", visible(body), *["⏎ (trailing newline)"] * newlines, "-----"]
+        # The prefix keeps text that looks like the end of the preview from passing for it.
+        shown = [f"| {line}" for line in visible(body).split("\n")]
+        out += ["-----", *shown, *["⏎ (trailing newline)"] * newlines, "-----"]
     return "\n".join(out)

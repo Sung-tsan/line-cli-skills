@@ -428,7 +428,9 @@ _STDERR_RULES: tuple[tuple[str, str, bool, str | None], ...] = (
         "may be tried once the user agrees.",
     ),
     (
-        "rejected the recipient's letter sealing key",
+        # Only with the proof in the text: the same refusal can also say "inspect history before
+        # retrying" (delivery unknown), which must stay a plain `error`.
+        "letter sealing key (their device key may have changed); nothing was sent",
         "e2ee_receiver_key_rejected",
         False,
         "Nothing was sent: LINE rejected the recipient's encryption key (their device may have "
@@ -540,6 +542,7 @@ class LineResult:
     attempts: int = 1
     mutation: bool = False
     command: list[str] = field(default_factory=list)
+    detail: dict[str, Any] | None = None  # `error` object of a failed --error-format=json call
 
     def to_dict(self) -> dict[str, Any]:
         out: dict[str, Any] = {
@@ -556,6 +559,16 @@ class LineResult:
             out["partial"] = True
         out["attempts"] = self.attempts
         return out
+
+
+def _error_detail(stderr: str) -> dict[str, Any] | None:
+    """The ``error`` object ``--error-format=json`` puts on stderr (upstream docs/JSON.md)."""
+    try:
+        document = json.loads(stderr)
+    except (json.JSONDecodeError, RecursionError):
+        return None
+    detail = document.get("error") if isinstance(document, dict) else None
+    return detail if isinstance(detail, dict) else None
 
 
 def default_timeout(args: Sequence[str]) -> float:
@@ -810,6 +823,7 @@ def run_line(
             attempts=attempt,
             mutation=mutation,
             command=argv,
+            detail=_error_detail(stderr),
         )
 
 

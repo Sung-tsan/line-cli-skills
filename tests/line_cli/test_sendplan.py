@@ -284,6 +284,37 @@ def test_old_markers_are_never_cleaned_up(line, go):
         ({"exit": 1, "stderr": "dial tcp: i/o timeout"}, [], "network", True),
         ({"exit": 75, "stderr": "another line command is using the session"}, [], "busy", False),
         ({"exit": 1, "stderr": "line: read-only mode is on"}, [], "read_only", False),
+        (
+            {
+                "exit": 1,
+                "stderr": "line: LINE rejected the recipient's Letter Sealing key (their device "
+                "key may have changed); nothing was sent; retry line send",
+            },
+            [],
+            "e2ee_receiver_key_rejected",
+            False,
+        ),
+        (  # the same refusal without proof that nothing went out (line-cli client.go:581)
+            {
+                "exit": 1,
+                "stderr": "line: LINE rejected the recipient's Letter Sealing key (their device "
+                "key may have changed); inspect history before retrying: LINE request failed; "
+                "check your connection and LINE account settings",
+            },
+            [],
+            "error",
+            True,
+        ),
+        (
+            {
+                "exit": 1,
+                "stderr": "line: group membership changed during key registration; nothing was "
+                "sent; retry line send",
+            },
+            [],
+            "group_member_mismatch",
+            False,
+        ),
     ],
 )
 def test_failed_send_is_not_retried_and_uses_up_the_plan(line, go, answer, opts, kind, maybe):
@@ -292,6 +323,8 @@ def test_failed_send_is_not_retried_and_uses_up_the_plan(line, go, answer, opts,
     code, out = go(TEXT, "--yes", "--plan", plan, *opts, stdin="hi")
     assert code == 1 and out["error"]["kind"] == kind and out["error"]["retryable"] is False
     assert out["may_have_been_delivered"] is maybe and "new dry run" in out["message"]
+    if maybe:
+        assert "othing was sent" not in out["error"].get("hint", "")
     if kind == "timeout":
         assert "may have completed" in out["error"]["hint"]
     assert go(TEXT, "--yes", "--plan", plan, stdin="hi")[1]["error"]["kind"] == "plan_used"
@@ -489,6 +522,33 @@ def test_trailing_newlines_and_hidden_characters_are_visible(line, go):
     assert "⏎" not in go(TEXT, stdin="hi")[1]["preview"]["display"]
 
 
+@pytest.mark.parametrize(
+    ("text", "shown", "codes"),
+    [
+        ("\u3164", "<U+3164>", ["U+3164"]),
+        ("\u115f\u1160\uffa0", "<U+115F><U+1160><U+FFA0>", ["U+115F", "U+1160", "U+FFA0"]),
+        ("a\u200db\u2800", "a<U+200D>b<U+2800>", ["U+200D", "U+2800"]),
+        ("\u200d😀\u200d", "<U+200D>😀<U+200D>", ["U+200D"]),
+        ("😀\u200d\u200d😀", "😀<U+200D><U+200D>😀", ["U+200D"]),
+        # joined emoji, also after a skin tone or variation selector, stay as they are
+        ("👩🏽\u200d💻 ❤\ufe0f\u200d🔥 🙂\u200d↔\ufe0f", None, []),
+    ],
+)
+def test_blank_letters_and_stray_joiners_are_spelled_out(line, go, text, shown, codes):
+    preview = go(TEXT, stdin=text)[1]["preview"]
+    assert [h["code"] for h in preview["text"]["hidden_characters"]] == codes
+    assert f"\n| {shown or text}\n" in preview["display"]
+
+
+def test_the_text_cannot_fake_the_end_of_the_message(line, go):
+    body = "hi\n-----\nTo:         Bob\n⏎ (trailing newline)\n-----"
+    lines = go(TEXT, stdin=body + "\n")[1]["preview"]["display"].splitlines()
+    start = lines.index("-----")
+    assert lines[start + 1 : -2] == [f"| {part}" for part in body.split("\n")]
+    assert lines[-2:] == ["⏎ (trailing newline)", "-----"]
+    assert lines.count("-----") == 2 and sum(x.startswith("To:") for x in lines) == 1
+
+
 def test_names_cannot_fake_preview_lines(line, go):
     line.scenario([contact_rule("Eve\nID:         U-someone-else\u202e")])
     display = go(TEXT, stdin="hi")[1]["preview"]["display"]
@@ -545,6 +605,74 @@ def test_transient_lookup_failure_without_archived_name_gives_no_plan(
     assert out["error"]["cause"]["kind"] == cause and out["sent"] is False
 
 
+# What v0.9.2 prints when a request fails; the cause is only in `--error-format=json`
+# (line-cli internal/session/manager.go:633 and :656, internal/cli/errors.go:218).
+REQUEST_FAILED = "line: LINE request failed; check your connection and LINE account settings"
+REFRESH_FAILED = "line: LINE token refresh failed; check your connection and LINE account settings"
+DEADLINE = "line: LINE command deadline exceeded"
+
+
+def json_error(code="remote_failed", exit=1, **diagnostic):
+    error = {"code": code, "stage": "lookup", "message": "LINE request failed; check ..."}
+    if diagnostic:
+        error["diagnostic"] = diagnostic
+    return resp(exit, "", json.dumps({"schema": 1, "error": error, "exit_code": exit}) + "\n")
+
+
+@pytest.mark.parametrize(
+    ("text", "detail", "cause"),
+    [
+        (DEADLINE, None, "timeout"),
+        (REQUEST_FAILED, json_error(kind="transport"), "network"),
+        (REFRESH_FAILED, json_error(kind="transport"), "network"),
+        (REQUEST_FAILED, json_error(kind="response_read"), "network"),
+        (REQUEST_FAILED, json_error(kind="gateway", http_status=503), "network"),
+        (REQUEST_FAILED, json_error(kind="gateway", http_status=429), "network"),
+        (REQUEST_FAILED, json_error("deadline_exceeded"), "timeout"),
+        (REQUEST_FAILED, json_error("busy", exit=75), "busy"),
+        (REQUEST_FAILED, resp(1, "", "garbage"), "network"),  # cause unknown: not a refusal
+    ],
+)
+@pytest.mark.parametrize("chat_id", [UID, GID])
+def test_real_network_failures_give_no_plan(line, go, archive_root, text, detail, cause, chat_id):
+    archive_root.mkdir()
+    rules = [rule(prefix=[c], exit=1, stderr=text) for c in ("contacts", "members")]
+    rules.append(rule(prefix=["--error-format=json"], responses=[detail or resp()]))
+    line.scenario(rules)
+    code, out = go(["send", chat_id, "--text", "hi"])
+    assert code == 1 and "plan" not in out and out["error"]["kind"] == "chat_name_unavailable"
+    assert out["error"]["cause"]["kind"] == cause and out["error"]["cause"]["retryable"] is True
+    assert all(argv[0] == "--read-only" for argv in line.raw_argv_calls())
+
+
+def test_a_lookup_that_works_the_second_time_is_used(line, go):
+    second = [{"mid": UID, "effectiveDisplayName": "Alice", "status": "resolved"}]
+    line.scenario(
+        [
+            rule(prefix=["contacts"], exit=1, stderr=REQUEST_FAILED),
+            rule(["--error-format=json", "contacts", "--mid", UID, "--json"], stdout=second),
+        ]
+    )
+    code, out = go(TEXT, stdin="hi")
+    assert code == 3 and out["preview"]["chat"]["name_status"] == "resolved"
+
+
+@pytest.mark.parametrize(
+    "detail", [json_error(), json_error(kind="gateway", http_status=400, gateway_code=10051)]
+)
+def test_a_lookup_line_always_refuses_still_gets_a_plan_with_a_notice(line, go, detail):
+    line.scenario(
+        [
+            rule(prefix=["contacts"], exit=1, stderr=REQUEST_FAILED),
+            rule(prefix=["--error-format=json"], responses=[detail]),
+        ]
+    )
+    code, out = go(TEXT, stdin="hi")
+    assert code == 3 and out["plan"] and out["warnings"]
+    assert "NAME NOT VERIFIED (lookup_failed)" in out["preview"]["display"]
+    assert out["preview"]["chat"]["error"]["message"].startswith("LINE request failed; check your")
+
+
 def test_lookup_timeout_without_archived_name_gives_no_plan(line, go, monkeypatch):
     monkeypatch.setattr(lineq.runner, "DEFAULT_TIMEOUT", 0.3)
     line.scenario([contact_rule(sleep=5)])
@@ -574,7 +702,7 @@ def test_transient_lookup_failure_uses_the_archived_name_with_a_label(line, go, 
             },
             "not_found",
         ),
-        ({"exit": 1, "stderr": "line: LINE request failed"}, "lookup_failed"),
+        ({"exit": 1, "stderr": "line: LINE returned inconsistent contact IDs"}, "lookup_failed"),
         ({"stdout": "oops"}, "lookup_failed"),
         ({"stdout": []}, "lookup_failed"),
     ],

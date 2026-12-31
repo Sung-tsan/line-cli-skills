@@ -226,8 +226,9 @@ for real. Never use `line read` just to "clear" unread counts; list unread chats
    - **A plan works for one attempt**, also when that attempt failed. `plan_used` (exit `3`):
      nothing was sent this time, but the earlier attempt may have been delivered, so check the chat
      first. Sending the same text again on purpose needs a new dry run and a new yes.
-   - `chat_name_unavailable` (exit `1`, no plan): the name lookup failed for the moment and the
-     archive has no name either. Run the dry run again shortly. Never compute a plan yourself or
+   - `chat_name_unavailable` (exit `1`, no plan): the name lookup failed for the moment (`line` busy,
+     network, timeout) and the archive has no name either. Run the dry run again shortly; if it
+     keeps failing, tell the user (there is no override). Never compute a plan yourself or
      call `line send` directly to get past any of this.
    - Add `--reply-to MESSAGE_ID` to reply.
    - **End-to-end encryption is required by default.** lineq adds `--require-e2ee` to every

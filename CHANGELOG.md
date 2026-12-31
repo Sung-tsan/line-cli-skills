@@ -34,9 +34,16 @@ now pins v0.9.2 (and also knows v0.9.1). Nothing was run live on v0.9.2.
   sent (`plan_not_recorded`). Every dry run gives a new plan.
 - When the chat's name cannot be looked up for the moment and the archive has none, no plan is issued
   (`chat_name_unavailable`); a name from the archive is labelled as such, and any other unknown name
-  shows `NAME NOT VERIFIED`.
+  shows `NAME NOT VERIFIED`. This includes the generic `LINE request failed` that line v0.9.2 prints
+  for a lost connection: the lookup is repeated once with `--error-format=json` to tell it from a
+  refusal.
+- The preview starts every line of the message with `| `, so a message cannot imitate the end of the
+  preview, and also spells out blank letters (such as U+3164) and joiners outside an emoji.
 
 ### Fixed
+- `LINE rejected the recipient's Letter Sealing key ...` is reported as "nothing was sent" only when
+  `line` says so. Its `inspect history before retrying` variant is now a plain `error` that may have
+  been delivered.
 - `lineq.py run -- send` reads its arguments strictly: a forgotten `--text` value no longer turns the
   added `--require-e2ee` into the message text, invalid UTF-8 on stdin is refused instead of altered,
   a chat name is refused (use the full ID), and `--stdin` on a terminal no longer waits forever.

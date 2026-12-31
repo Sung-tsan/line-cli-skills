@@ -99,6 +99,14 @@ end-to-end-encryption setting. Then it makes one attempt.
   it timed out, the last name from the local archive is shown, labelled `from local archive`; without
   one no plan is issued (`chat_name_unavailable`). When LINE has no name, or refuses the lookup
   for another reason, the plan is issued with `NAME NOT VERIFIED`: the user must recognise the ID.
+  `line` prints one generic text (`LINE request failed; check your connection ...`) for both a lost
+  connection and a refusal, so lineq repeats such a lookup once with `--error-format=json`.
+  `transport`, `response_read`, HTTP 429 or 5xx, a passed deadline, or no explanation at all count as
+  a network problem (no plan). Any other answer is a refusal, for example a non-friend whose lookup
+  always fails: that chat still gets a plan with the notice.
+- **What the preview marks.** Invisible and direction-changing characters, blank letters such as
+  U+3164, and joiners outside an emoji appear as `<U+...>`. Each line of the message starts with
+  `| `, so a message cannot imitate the end of the preview or a second `To:` line.
 - **`--image`**: the SHA-256 covers the source file. LINE receives a re-encoded JPEG.
 
 **What the plan does not protect against.** It stops mistakes, content that changed after the

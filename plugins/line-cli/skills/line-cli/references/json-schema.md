@@ -184,7 +184,7 @@ sent: false, mode: "dry_run", preview, plan, warnings}` with `error.kind` `confi
 
 | `preview` field | Notes |
 | --- | --- |
-| `display` | The block to show the user unchanged. |
+| `display` | The block to show the user unchanged. Each line of the message starts with `\| `. |
 | `chat` | `id`, `type` (`direct`, `group`, `room`), `name` (or null), `name_status` (`resolved`, `not_found`, `lookup_failed`), `name_source` (`line`, `archive` or null), `error` when the lookup failed. |
 | `kind` | `text`, `file` or `image`. |
 | `text` | null, or `content`, `bytes`, `utf16_units`, `lines`, `trailing_newline`, `hidden_characters[]` (`code` such as `U+200B`, `count`). |

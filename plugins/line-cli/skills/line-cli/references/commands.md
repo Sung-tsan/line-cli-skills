@@ -64,7 +64,8 @@ Commands and options new in v0.6.0-v0.9.2 are collected in "New since v0.5.0" be
 - `--error-format=json` (global, **before** the command): one structured error object on stderr
   for the core commands (now also `invites`, `read`, `doctor`, `completion`) and `auth status`; stdout keeps its normal success/partial format and it
   disables prompts. `login`, `logout`, `auth migrate`, `watch` and `update` reject it
-  (docs/JSON.md "Errors"). The skill's scripts still parse the text errors.
+  (docs/JSON.md "Errors"). The skill's scripts still parse the text errors; only
+  the name lookup before a `send` uses it, to tell a lost connection from a refusal (safety.md).
 - Every command that touches the session takes a session lock. If another process
   holds it, the command fails fast with exit 75 (see errors.md). Watch waits instead
   of failing (internal/events/watch.go:39-57).

@@ -388,8 +388,15 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-# On top of broadcast.NOTHING_SENT: refused by `line` before its send request, or never started.
-SEND_NEVER_STARTED = {"read_only", "exec_failed", "message_not_found", "lookup_incomplete"}
+# On top of broadcast.NOTHING_SENT: never started, or refused with proof that nothing was sent.
+SEND_NEVER_STARTED = {
+    "read_only",
+    "exec_failed",
+    "message_not_found",
+    "lookup_incomplete",
+    "e2ee_receiver_key_rejected",
+    "group_member_mismatch",
+}
 
 
 def _refuse_send(error: dict[str, Any], code: int, **extra: Any) -> int:
