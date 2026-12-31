@@ -1142,6 +1142,28 @@ def test_a_sync_that_lost_the_known_own_id_is_rendered_again(archive_root):
     assert "**Me**: mine" in (folder / "messages.md").read_text(encoding="utf-8")
 
 
+def test_an_empty_chat_is_not_synced_again_and_again(archive_root, fake_line):
+    """Own ID known, `whoami` failing inside the sync, and a folder LINE has no messages for."""
+    archive_root.mkdir()
+    (archive_root / f"Family__{CHAT}").mkdir()  # no messages.jsonl, and none will be written
+    config, _ = load_config_safe()
+    offline = rule(["whoami", "--json"], exit=1, stderr="line: dial tcp: i/o timeout")
+    fake_line.scenario(base_rules(offline, messages_rule([])))
+    options = watch.Options(types=(), max_bytes=1, download=False)
+    loop = make_loop(
+        archive_root,
+        syncer=watch.Syncer(config=config, options=options),
+        archive_all=False,
+        initial_sync=True,
+        settle=0.0,
+    )
+    loop.make_syncer = lambda: watch.Syncer(config=config, options=options)
+    for _ in range(4):
+        loop.flush()
+        loop.test_clock.sleep(5)
+    assert loop.stats.chats_synced == 1 and not loop.pending()
+
+
 def test_correcting_own_messages_does_not_bring_back_a_deleted_folder(archive_root):
     folder = named_chat(archive_root)
     loop = make_loop(archive_root, archive_all=False, initial_sync=True, self_mid=None)

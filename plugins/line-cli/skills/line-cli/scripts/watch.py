@@ -568,6 +568,10 @@ class WatchLoop:
         self.render_only.add(chat_id)
         self._mark_time()
 
+    def _has_messages(self, chat_id: str) -> bool:
+        folder = store.find_chat_dir(self.config.archive_root, chat_id)
+        return folder is not None and (folder / store.JSONL_NAME).is_file()
+
     def needs_full_sync(self, chat_id: str, record: dict[str, Any]) -> bool:
         """Does this new message need `line` (attachment download, names), or only a re-render?"""
         kind = media.kind_of(record)
@@ -767,7 +771,9 @@ class WatchLoop:
             if syncer.self_error:  # this sync did not know the own ID either
                 if self.self_mid is None:
                     self._unlabelled.add(chat_id)
-                else:
+                elif self._has_messages(chat_id):
+                    # Nothing to re-render otherwise, and a render that finds no file falls
+                    # back to a full sync: that would sync an empty chat again and again.
                     self._mark_render(chat_id)
             if summary.get("gap"):
                 self.stats.gaps.append({"chat_id": chat_id, **summary["gap"]})
