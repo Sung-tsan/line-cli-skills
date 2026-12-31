@@ -12,7 +12,9 @@ from .helpers import IS_WINDOWS, load_script, resp, rule
 from .sync_helpers import (
     ALICE,
     at,
+    att,
     base_rules,
+    download_error,
     messages_rule,
     msg,
     page,
@@ -258,8 +260,11 @@ def test_unknown_history_without_any_served_message_has_an_open_end(fake_line, r
     assert state_of(folder)["gaps"][0]["before_id"] is None
     # a later sync and its render accept such a gap
     fake_line.scenario(base_rules(*line_rules(window=served(msg(9, 99, "hi")))))
-    assert run_sync(capsys, NEW)[0] == 0
+    code, out = run_sync(capsys, NEW)
+    assert code == 0 and out["gap_possible"] is False
     assert len(state_of(folder)["gaps"]) == 1
+    # as documented: without a message after it, the hole is never shown in messages.md
+    assert "Possible gap" not in (folder / "messages.md").read_text(encoding="utf-8")
 
 
 def test_name_only_is_looked_up_again_before_applying(fake_line, root, capsys):
@@ -339,6 +344,22 @@ def test_unfinished_reading_is_neither_proof_nor_name_only(fake_line, root, caps
     assert code == 1 and out["failed"][0]["status"] == "read_failed" and out["plan"] is None
 
 
+def test_apply_reads_as_many_pages_as_the_dry_run(fake_line, root, capsys, monkeypatch):
+    """The printed command has no --max-pages, so the plan has to carry it."""
+    monkeypatch.setattr(migrate, "DEFAULT_MAX_PAGES", 1)
+    make_folder(root, records=HISTORY)
+    pages = [
+        rule(page_args(NEW), stdout=page(served(msg(9, 99)), NEW, exhausted=False)),
+        messages_rule(served(*HISTORY), chat=NEW, cursor="cursor:9"),
+    ]
+    fake_line.scenario(line_rules(*pages))
+    assert run(capsys)[1]["needs_user"][0]["status"] == "not_reached"
+    code, out = run(capsys, "--max-pages", "2")
+    assert code == 0
+    code, out = apply(capsys, out["plan"])
+    assert code == 0 and out["results"][0]["status"] == "migrated"
+
+
 # ---------------------------------------------------------------- names
 
 
@@ -399,6 +420,20 @@ def test_another_chat_type_and_shared_targets_are_blocked(fake_line, root, capsy
     assert code == 3 and {r["status"] for r in out["needs_user"]} == {"duplicate_target"}
 
 
+def test_map_settles_two_folders_with_the_same_name(fake_line, root, capsys):
+    mapped = make_folder(root, records=HISTORY)
+    other = make_folder(root, chat_id=OLD2, records=[msg(80, -9 * DAY, "another family")])
+    fake_line.scenario(line_rules(window=served(*HISTORY)))
+    assert len(run(capsys)[1]["needs_user"]) == 2
+    code, out = run(capsys, "--map", f"{OLD}={NEW}")
+    assert code == 3 and [r["folder"] for r in out["ready"]] == [mapped.name]
+    (row,) = out["needs_user"]
+    assert (row["folder"], row["status"]) == (other.name, "duplicate_target")
+    assert "--map" in row["message"]
+    code, out = apply(capsys, out["plan"])
+    assert code == 0 and ids(root / f"Family__{NEW}") == {"1", "2", "3"} and other.is_dir()
+
+
 def test_second_archive_of_the_same_name_is_not_merged_by_name(fake_line, root, capsys):
     make_folder(root, records=HISTORY)
     fake_line.scenario(line_rules(window=served(*HISTORY)))
@@ -425,6 +460,28 @@ def test_replaced_characters_in_a_folder_name_are_not_a_left_chat(fake_line, roo
     fake_line.scenario(line_rules(*search_rules("_Trip", chats=[])))
     code, out = run(capsys)
     assert code == 3 and out["needs_user"][0]["status"] == "no_name"
+
+
+@pytest.mark.parametrize("label", ["A_B", "x" * store.NAME_LIMIT])
+def test_a_name_known_only_from_the_folder_is_never_name_only(fake_line, root, capsys, label):
+    """The archive of "A/B" is in "A_B__<old>"; another live chat is really called "A_B"."""
+    folder = make_folder(root, name=label, records=HISTORY)
+    (folder / "state.json").write_text("{damaged")
+    names = search_rules(label, chats=[(NEW, label)])
+    fake_line.scenario(line_rules(*names, window=[]))
+    code, out = run(capsys, "--accept-name-only")
+    assert code == 3 and out["plan"] is None
+    assert out["needs_user"][0]["status"] == "no_name"
+    fake_line.scenario(line_rules(*names, window=served(*HISTORY)))  # a shared message is enough
+    assert run(capsys)[1]["ready"][0]["evidence"] == "proven"
+
+
+def test_a_plain_folder_name_is_name_only_with_a_warning(fake_line, root, capsys):
+    folder = make_folder(root, records=HISTORY)
+    (folder / "state.json").unlink()
+    fake_line.scenario(line_rules(window=[]))
+    (row,) = run(capsys)[1]["name_only"]
+    assert row["name_from"] == "folder" and "folder name" in row["warnings"][-1]
 
 
 # ---------------------------------------------------------------- refusals
@@ -594,6 +651,96 @@ def test_crash_after_the_move_then_a_sync_then_resume(fake_line, root, capsys, m
     assert ids(new) == everything
     assert state_of(new)["former_self_mids"] == [OLD_ME]
     assert run(capsys)[1]["unfinished_plans"] == []
+
+
+def crash_in_merge(root, capsys, monkeypatch, plan):
+    def crash(*_args):
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch:
+        patch.setattr(migrate.store, "merge_chat_dirs", crash)
+        with pytest.raises(KeyboardInterrupt):
+            migrate.main(["--yes", "--plan", plan])
+    capsys.readouterr()
+
+
+@pytest.mark.parametrize("still_full", [False, True], ids=["rolled_back", "rollback_failed"])
+def test_rollback_after_crash_and_sync_keeps_newer_state(
+    fake_line, root, capsys, monkeypatch, still_full
+):
+    """M3: a rollback must not put old state keys over what a sync wrote after the crash."""
+    old, new = merge_setup(root)
+    known = {"after_id": "3", "before_id": "4", "detected_at": "x"}
+    store.write_json(new / "state.json", {**state_of(new), "gaps": [known], "custom": "kept"})
+    own = {"after_id": "1", "before_id": "2", "detected_at": "y"}
+    store.write_json(old / "state.json", {**state_of(old), "gaps": [own]})
+    old_state = state_of(old)
+    fake_line.scenario(line_rules(window=WINDOW))
+    plan = run(capsys)[1]["plan"]
+    crash_in_merge(root, capsys, monkeypatch, plan)
+
+    newest = served(att(9, 99))
+    pages = rule(page_args(NEW), stdout=page(newest, NEW, exhausted=False))
+    broken = download_error(9, "line: boom", chat=NEW)
+    fake_line.scenario(base_rules(*line_rules(pages, broken)))
+    code, out = run_sync(capsys, NEW, "--max-pages", "1")
+    assert out["gap_possible"] is True
+    synced = state_of(new)
+    assert "9" in synced["failed_files"]
+
+    def no_space(*_args):
+        raise OSError(28, "No space left on device")
+
+    with monkeypatch.context() as patch:
+        if still_full:
+            patch.setattr(migrate.store, "write_json", no_space)
+        else:
+            patch.setattr(migrate, "write_state", no_space)
+        code, out = apply(capsys, plan)
+    assert code == 1
+    if still_full:  # nothing live may show the old state; the next run repairs it
+        assert out["results"][0]["status"] == "rollback_failed" and not new.exists()
+        with monkeypatch.context() as patch:
+            patch.setattr(migrate, "write_state", no_space)
+            code, out = apply(capsys, plan)
+    assert out["results"][0]["status"] == "rolled_back"
+    assert ids(old) == {"1", "2", "3"} and ids(new) == {"3", "4", "9"}
+    state = state_of(new)
+    assert [(g["after_id"], g["before_id"]) for g in state["gaps"]] == [("3", "4"), ("4", "9")]
+    for key in ("failed_files", "last_sync_at", "newest_message_id", "self_mid"):
+        assert state[key] == synced[key]
+    assert state["custom"] == "kept" and state_of(old) == old_state
+
+    fake_line.scenario(line_rules(window=[*WINDOW, *newest]))
+    assert apply(capsys, plan)[0] == 0
+    assert ids(new) == {"1", "2", "3", "4", "9"}
+    pairs = {(g["after_id"], g["before_id"]) for g in state_of(new)["gaps"]}
+    assert pairs == {("1", "2"), ("3", "4"), ("4", "9")}
+
+
+@pytest.mark.parametrize("damage", ["gone", "no_ids", "no_backup"])
+def test_resume_without_the_list_of_ids_is_not_a_success(
+    fake_line, root, capsys, monkeypatch, damage
+):
+    old, new = merge_setup(root)
+    fake_line.scenario(line_rules(window=WINDOW))
+    plan = run(capsys)[1]["plan"]
+    crash_in_merge(root, capsys, monkeypatch, plan)
+    (temp,) = [p for p in migrate.chat_dirs(root, NEW) if p != new]
+    migrate.shutil.rmtree(temp)  # messages 1 and 2 are gone
+    (id_list,) = (root / "_id_migration").glob("backup-*/*/message_ids.json")
+    if damage == "gone":
+        id_list.unlink()
+    elif damage == "no_ids":
+        id_list.write_text("{}")
+    else:
+        migrate.shutil.rmtree(id_list.parents[1])
+    before = snapshot(root)
+    code, out = apply(capsys, plan)
+    assert code == 1 and out["migrated"] is False
+    assert out["results"][0]["status"] == "rollback_failed"
+    assert "message_ids.json" in out["results"][0]["error"]["message"]
+    assert snapshot(root) == before  # nothing was moved without a usable backup
 
 
 def test_crash_after_a_rename_then_a_sync_then_resume(fake_line, root, capsys, monkeypatch):

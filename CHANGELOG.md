@@ -51,8 +51,10 @@ now pins v0.9.2 (and also knows v0.9.1). Nothing was run live on v0.9.2.
   `state.json` (`gaps`, and the new key `id_migrations`), because no later sync would report it.
 - Backups, a journal, the ID mapping and the plans are kept in `<archive_root>/_id_migration/`. A local
   failure is rolled back, an interrupted run is finished by the same command, and neither overwrites
-  messages that arrived meanwhile. It refuses to run while `line watch` runs. `config.toml` entries
-  with old IDs are reported, not edited. Tested against a fake `line` only, not live.
+  messages, gaps or failed downloads recorded meanwhile. A chat name known only from a folder name that
+  may have been altered is never enough for `name_only`. It refuses to run while `line watch` runs.
+  `config.toml` entries with old IDs are reported, not edited. Tested against a fake `line` only, not
+  live.
 
 ### Fixed
 - `LINE rejected the recipient's Letter Sealing key ...` is reported as "nothing was sent" only when

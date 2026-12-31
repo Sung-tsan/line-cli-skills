@@ -172,7 +172,11 @@ in `_id_migration/`. The output lists each orphan once:
 - A new channel may serve only the last days of a chat, or nothing for a quiet one, so `name_only` is
   common. A same-named different chat cannot be excluded then: the user has to recognise the pair.
 - `--map OLD_ID=NEW_ID` (dry run only, repeatable) gives the chat when the name is missing, changed or
-  ambiguous. It replaces the name lookup only: such a row must still be `proven`.
+  ambiguous, or picks one of several folders with the same name (`duplicate_target`; the others stay
+  blocked). It replaces the name lookup only: such a row must still be `proven`.
+- When `state.json` has no name, the folder name is used (`name_from: "folder"`). If it contains `_` or
+  is cut at 60 characters it may not be the real name: such a row is `proven` or `no_name`, never
+  `name_only`.
 - `unknown_history` `{from, to}` (UTC): messages written between the last sync and the oldest message
   LINE still serves are in neither place; `to: null` means that LINE serves none at all. **No later
   sync reports this hole** (exhausted history is not a gap for `sync.py`), so tell the user.
@@ -184,9 +188,11 @@ in `_id_migration/`. The output lists each orphan once:
 `3`). Then, folder by folder, the evidence is read again, a backup is made, and the folder is renamed
 to `<name>__<new id>`, or merged into the folder a sync already created for the new ID (same lossless
 merge as above). `state.json` gets the new `chat_id`, the current `self_mid` (the old one moves to
-`former_self_mids`), the hole as an entry in `gaps` (shown by the gap marker once the message after it
-is archived), and `id_migrations` (`old_id`, `evidence`, `unknown_history`, `plan`, `migrated_at`).
-Messages keep their old sender IDs. Results per folder: `migrated`, `already_done`, `unproven`,
+`former_self_mids`), the hole as an entry in `gaps`, and `id_migrations` (`old_id`, `evidence`,
+`unknown_history`, `plan`, `migrated_at`). Messages keep their old sender IDs. `messages.md` shows the
+hole as a gap marker once the message at `to` is archived; a hole with `to: null` is never shown
+there, so telling the user now is the only notice. The evidence is read with at least the
+`--max-pages` of the dry run. Results per folder: `migrated`, `already_done`, `unproven`,
 `changed_since_plan`, `failed` (not migrated, or the journal could not be written), `rolled_back`,
 `rollback_failed`, `not_attempted`.
 
@@ -194,7 +200,10 @@ Messages keep their old sender IDs. Results per folder: `migrated`, `already_don
   merge left a hole that LINE can still fill). Do not use `--all`: it also archives other chats.
 - A local failure puts that folder back. After a crash, run the same `--yes --plan` command again: it
   finishes the folder from its current content, messages synced since then included. Rolling back only
-  moves folders (`moved_aside`); it never overwrites or deletes one.
+  moves folders (`moved_aside`); it never overwrites or deletes one, and messages, gaps and failed
+  downloads recorded since the backup are put into the live folder too (attachments downloaded since
+  then are only in `moved_aside`). Do not delete the backup of an unfinished run: without its list of
+  message IDs the folder cannot be checked and stays `rollback_failed`.
 - Running a finished plan again changes nothing (exit `0`).
 
 `_id_migration/` (mode 0700, JSON files 0600; private like the archive) holds `plan-<HASH>.json`, the

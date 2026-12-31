@@ -231,6 +231,18 @@ def live_chat_ids(config: Config) -> set[str]:
     return {r["id"] for r in rows}
 
 
+FOLDER_NAME_ONLY = (
+    "Only the folder name is known, and characters of the chat name may have been replaced or cut "
+    "off. Use --map OLD_ID=NEW_ID."
+)
+
+
+def name_uncertain(row: dict[str, Any]) -> bool:
+    """The name is a folder label in which store.safe_name may have changed or cut characters."""
+    label = row["name"]
+    return row["name_from"] == "folder" and ("_" in label or len(label) >= store.NAME_LIMIT)
+
+
 def identify(row: dict[str, Any], mapped: str | None, config: Config) -> None:
     """Set ``new_id``, or ``status`` when the row stops here."""
     if mapped:
@@ -250,14 +262,8 @@ def identify(row: dict[str, Any], mapped: str | None, config: Config) -> None:
                 row["status"] = "lookup_error"
                 if (item.get("error") or {}).get("kind") in FATAL_KINDS:
                     raise Stop(item["error"]["kind"], item["error"]["message"], EXIT_FAIL)
-            elif row["status"] == "not_found" and row["name_from"] == "folder":
-                label = row["name"]
-                if "_" in label or len(label) >= store.NAME_LIMIT:  # maybe not the real name
-                    row.update(
-                        status="no_name",
-                        message="Only the folder name is known, and characters of the chat name "
-                        "may have been replaced or cut off. Use --map OLD_ID=NEW_ID.",
-                    )
+            elif row["status"] == "not_found" and name_uncertain(row):
+                row.update(status="no_name", message=FOLDER_NAME_ONLY)
             return
         hit = found["resolved"][0]
         if not hit["name"]:  # the name looks like a full ID, so it was never looked up
@@ -500,6 +506,23 @@ def _block_duplicates(rows: list[dict[str, Any]], key: str, status: str, message
             row.update(status=status, message=message)
 
 
+def _block_shared_targets(rows: list[dict[str, Any]]) -> None:
+    """One chat for several folders: only a row the user mapped goes on to the evidence check."""
+    mapped = {r["new_id"] for r in rows if r["matched_by"] == "map"}
+    _block_duplicates(
+        [r for r in rows if r["new_id"] not in mapped],
+        "new_id",
+        "duplicate_target",
+        "Several folders point to this chat. Use --map for the right one.",
+    )
+    for row in rows:
+        if row["new_id"] in mapped and row["matched_by"] != "map":
+            row.update(
+                status="duplicate_target",
+                message="Another folder was given this chat with --map.",
+            )
+
+
 def _choose_action(row: dict[str, Any], root: Path) -> None:
     label = store.folder_label(root / row["folder"], row["old_id"])
     base = store.safe_id(row["new_id"])
@@ -536,8 +559,15 @@ def _judge(row: dict[str, Any], facts: dict[str, Any], accept_name_only: bool) -
     elif verdict == "name_only" and row["matched_by"] == "map":
         row["status"] = "unproven_map"
         row["message"] = "A mapped chat needs a shared message, and LINE serves none."
+    elif verdict == "name_only" and name_uncertain(row):  # perhaps another chat's exact name
+        row.update(status="no_name", message=FOLDER_NAME_ONLY)
     elif verdict == "name_only":
         row["status"] = "ready" if accept_name_only else "name_only"
+        if row["name_from"] == "folder":
+            row["warnings"] = [
+                *row.get("warnings", []),
+                "state.json has no chat name; the name was taken from the folder name",
+            ]
     else:
         row["status"] = verdict
         messages = {
@@ -624,12 +654,7 @@ def dry_run(args: argparse.Namespace, config: Config) -> tuple[dict[str, Any], i
         if row["new_id"] == row["old_id"]:  # the chat list missed it, but the ID is still valid
             row["status"] = "current"
             current += 1
-    _block_duplicates(
-        [r for r in rows if r["status"] != "current"],
-        "new_id",
-        "duplicate_target",
-        "Several folders point to this chat. Use --map for the right one.",
-    )
+    _block_shared_targets([r for r in rows if r["status"] != "current"])
     for index, row in enumerate(open_rows()):
         if index and args.delay > 0:
             _sleep(args.delay)
@@ -665,6 +690,7 @@ def dry_run(args: argparse.Namespace, config: Config) -> tuple[dict[str, Any], i
             "archive_root": str(root),
             "self_mid": self_mid,
             "accept_name_only": args.accept_name_only,
+            "max_pages": args.max_pages,
             "rows": [{key: row[key] for key in PLAN_KEYS} for row in ready],
         }
         plan = plan_digest(payload)
@@ -750,7 +776,7 @@ class Run:
         return self.root / f"{store.safe_id(row['new_id'])}__migrating-{self.plan}"
 
 
-def load_plan(root: Path, plan: str, accept_name_only: bool) -> list[dict[str, Any]]:
+def load_plan(root: Path, plan: str, accept_name_only: bool) -> dict[str, Any]:
     path = root / MIGRATION_DIR / f"plan-{plan}.json"
     again = "nothing was changed. Run the dry run again and show the user the new plan."
     try:
@@ -767,7 +793,7 @@ def load_plan(root: Path, plan: str, accept_name_only: bool) -> list[dict[str, A
             f"--accept-name-only must be given on the dry run and on --yes, or on neither; {again}",
             EXIT_DECIDE,
         )
-    return [{**row, "self_mid": payload["self_mid"]} for row in payload["rows"]]
+    return payload
 
 
 def changed_since_plan(root: Path, row: dict[str, Any]) -> str | None:
@@ -838,6 +864,15 @@ def make_backup(run: Run, row: dict[str, Any]) -> Path:
     return dest
 
 
+def backed_up_ids(backup: Path) -> set[str]:
+    """Every message ID the folders had. Without this list nothing can be checked: an error."""
+    path = backup / "message_ids.json"
+    ids = (read_private_json(path, None) or {}).get("ids")
+    if not isinstance(ids, list):
+        raise MigrationError(f"{path} is missing or damaged, so nothing can be checked")
+    return set(ids)
+
+
 def migrate_row(run: Run, row: dict[str, Any], facts: dict[str, Any]) -> dict[str, Any]:
     backup = make_backup(run, row)
     entry = {
@@ -876,8 +911,7 @@ def finish(run: Run, row: dict[str, Any], entry: dict[str, Any]) -> dict[str, An
         found = chat_dirs(run.root, row["new_id"])
         if len(found) != 1:
             raise MigrationError(f"expected one folder for the new chat ID, found {len(found)}")
-        required = set(read_private_json(backup / "message_ids.json", {"ids": []})["ids"])
-        missing = required - {r["id"] for r in load_records(found[0])[0]}
+        missing = backed_up_ids(backup) - {r["id"] for r in load_records(found[0])[0]}
         if missing:
             raise MigrationError(f"{len(missing)} archived message(s) are missing afterwards")
         entry = {**entry, "status": "done", "finished_at": _now(), "new_folder": found[0].name}
@@ -1002,27 +1036,79 @@ def _undo_merge(run: Run, row: dict[str, Any], entry: dict[str, Any]) -> Path | 
     if source.is_dir():
         return None  # it was never moved
     backup = run.base / entry["backup"]
+    known = backed_up_ids(backup)  # before anything is moved
     aside = _unique(backup / "aside")
     aside.mkdir()
     for folder in chat_dirs(run.root, row["new_id"]):
         os.rename(folder, aside / folder.name)
+
     # The target first: while the source is missing, a rerun knows that this is unfinished.
-    _restore(run, backup / "target", target)
-    known = set(read_private_json(backup / "message_ids.json", {"ids": []})["ids"])
-    for folder in sorted(backup.glob("aside*/*")):
-        newer = [r for r in load_records(folder)[0] if r["id"] not in known]
-        store.append_jsonl(target / store.JSONL_NAME, newer)  # arrived after the backup
-        known |= {r["id"] for r in newer}
+    def add_newer(folder: Path) -> None:
+        _add_newer(run, backup, folder, known)
+
+    _restore(run, backup / "target", target, add_newer)
     _restore(run, backup / "source", source)
     return aside
 
 
-def _restore(run: Run, copy: Path, dest: Path) -> None:
+def _add_newer(run: Run, backup: Path, folder: Path, known: set[str]) -> None:
+    """Give the copy of the target what the folders moved aside received after the backup."""
+    base, source = load_state(folder), load_state(backup / "source")
+    state = base
+    asides = backup.glob("aside*/*")
+    for current in sorted(asides, key=lambda p: (len(p.parent.name), p)):  # oldest first
+        newer = [r for r in load_records(current)[0] if r["id"] not in known]
+        store.append_jsonl(folder / store.JSONL_NAME, newer)
+        known |= {r["id"] for r in newer}
+        state = _newer_state(run, state, base, source, load_state(current))
+    if state != base:
+        store.write_json(folder / store.STATE_NAME, state)
+
+
+def _newer_state(
+    run: Run,
+    state: dict[str, Any],
+    base: dict[str, Any],
+    source: dict[str, Any],
+    current: dict[str, Any],
+) -> dict[str, Any]:
+    """`state` plus every value of `current` that is in neither backup (`base`, `source`) and was
+    not added by this run."""
+    out = dict(state)
+    for key, value in current.items():
+        if key in ("gaps", "id_migrations"):
+            seen = [*(out.get(key) or []), *(source.get(key) or [])]
+            added = [
+                item
+                for item in value or []
+                if item not in seen
+                and not (isinstance(item, dict) and item.get("plan") == run.plan)
+            ]
+            if added:
+                out[key] = [*(out.get(key) or []), *added]
+        elif key == "failed_files":
+            old = [base.get(key) or {}, source.get(key) or {}]
+            added = {k: v for k, v in (value or {}).items() if v not in [o.get(k) for o in old]}
+            if added:
+                out[key] = {**(out.get(key) or {}), **added}
+        elif key == "former_self_mids":
+            continue  # follows self_mid; the merge also put the source's own MIDs here
+        elif value not in (base.get(key), source.get(key)):
+            if key == "self_mid":
+                store.note_self_mid(out, value)
+            out[key] = value
+    return out
+
+
+def _restore(run: Run, copy: Path, dest: Path, amend: Any = None) -> None:
+    """`amend` completes the copy before it becomes visible as `dest`."""
     if dest.exists():
         raise MigrationError(f"{dest.name} exists, so its backup {copy} was not restored")
     tmp = run.base / "restoring"
     shutil.rmtree(tmp, ignore_errors=True)
     shutil.copytree(copy, tmp, symlinks=True)
+    if amend:
+        amend(tmp)
     os.rename(tmp, dest)
 
 
@@ -1054,7 +1140,9 @@ def apply_plan(args: argparse.Namespace, config: Config) -> tuple[dict[str, Any]
     root = config.archive_root
     list_dirs(root)  # an unreadable archive stops here
     run = Run(root, args.plan)
-    rows = load_plan(root, args.plan, args.accept_name_only)
+    plan = load_plan(root, args.plan, args.accept_name_only)
+    rows = plan["rows"]
+    pages = max(args.max_pages, plan.get("max_pages", 0))  # never less than what found the evidence
     outcome: dict[str, dict[str, Any]] = {}
     error: dict[str, Any] | None = None
     code = EXIT_OK
@@ -1068,7 +1156,7 @@ def apply_plan(args: argparse.Namespace, config: Config) -> tuple[dict[str, Any]
     if pending:
         require_no_watcher(config)
         run.self_mid = live_self_mid(config)
-        if run.self_mid != rows[0]["self_mid"]:
+        if run.self_mid != plan["self_mid"]:
             raise Stop(
                 "account_changed",
                 "another LINE account is signed in than at the dry run; nothing was changed.",
@@ -1098,7 +1186,7 @@ def apply_plan(args: argparse.Namespace, config: Config) -> tuple[dict[str, Any]
             _sleep(args.delay)
         runner.log(f"migrating folder {index + 1} of {len(fresh)}")
         try:
-            facts = check_evidence(row, root, config, args.max_pages)
+            facts = check_evidence(row, root, config, pages)
             require_no_watcher(config)  # reading took a while
             outcome[row["old_id"]] = migrate_row(run, row, facts)
         except Stop as exc:
@@ -1200,7 +1288,8 @@ def build_parser() -> argparse.ArgumentParser:
         type=positive_int,
         default=DEFAULT_MAX_PAGES,
         metavar="N",
-        help=f"history pages of 100 read per chat for evidence (default {DEFAULT_MAX_PAGES})",
+        help=f"history pages of 100 read per chat for evidence (default {DEFAULT_MAX_PAGES}; "
+        "--yes reads at least as many as its dry run)",
     )
     parser.add_argument(
         "--delay",
