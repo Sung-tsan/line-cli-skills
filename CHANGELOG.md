@@ -6,6 +6,12 @@ All notable changes to this project are documented here. Format based on
 ## [Unreleased]
 
 ### Fixed
+- Sender names no longer disappear from archives whose sender IDs changed with the login channel: a
+  known name in `contacts.json` is never replaced by an empty lookup result. It is kept, marked
+  `stale`, and asked again after a week (names of group members are still refreshed from chat text).
+- The user's own messages from before such a change still show as `Me` in `messages.md` and
+  `thread.py`: `sync.py` and `watch.py` keep the previous `self_mid` in the new `state.json` key
+  `former_self_mids`. Archives whose IDs never changed are unaffected.
 - Tests can no longer run a `line` installed on the developer's machine: discovery is limited to
   each test's temporary directory, in-process and in spawned scripts (absolute known install paths
   such as `/opt/homebrew/bin/line` were still found).

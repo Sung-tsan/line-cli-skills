@@ -5,7 +5,8 @@ from __future__ import annotations
 import json
 from datetime import datetime
 
-from linecore import render, store
+import pytest
+from linecore import names, render, store
 
 from .helpers import GID, resp, rule
 from .sync_helpers import (
@@ -376,3 +377,112 @@ def test_render_unknown_reaction_shapes_and_missing_time():
     )
     md = _reaction_md({"predefinedReactionType": 3}, sender=ME)
     assert "(Me, " in md
+
+
+# ------------------------------------------------------------------ IDs changed (login channel)
+
+OLD_ME, OLD_ALICE = "u" + "d" * 32, "u" + "e" * 32
+WEEK_AGO = 1  # ms since epoch: far older than the names cache keeps an entry
+
+
+def _contacts(archive_root, **entries):
+    store.write_json(archive_root / "contacts.json", {"schema": 1, "names": entries})
+
+
+def _cached(archive_root):
+    return json.loads((archive_root / "contacts.json").read_text(encoding="utf-8"))["names"]
+
+
+def _rebound_archive(archive_root):
+    """An archive of the old login whose folder and chat_id were already moved to the new ID."""
+    folder = archive_root / f"Family__{CHAT}"
+    store.write_jsonl(
+        folder / "messages.jsonl",
+        [msg(1, 0, "old mine", OLD_ME), msg(2, 1, "old hers", OLD_ALICE)],
+    )
+    state = {**store.new_state(CHAT), "name": "Family", "self_mid": OLD_ME}
+    store.write_json(folder / "state.json", state)
+    known = {OLD_ALICE: "Alice", OLD_ME: "Owner"}
+    _contacts(archive_root, **{m: {"name": n, "ts": WEEK_AGO} for m, n in known.items()})
+    return folder
+
+
+@pytest.mark.parametrize("rows", [[{"mid": OLD_ALICE, "status": "unavailable"}], []])
+def test_unavailable_lookup_never_erases_a_known_name(fake_line, rows):
+    fake_line.scenario([rule(prefix=["contacts", "--mid"], stdout=rows)])
+    cache = {OLD_ALICE: {"name": "Alice", "ts": WEEK_AGO}}
+    now = names.TTL_RESOLVED_MS * 2
+    assert names.refresh_names([OLD_ALICE, BOB], cache, now_ms=now) == (True, [])
+    assert cache[OLD_ALICE] == {"name": "Alice", "ts": now, "stale": True}
+    assert cache[BOB] == {"name": "", "ts": now}  # never known: still recorded as nameless
+    names.refresh_names([OLD_ALICE], cache, now_ms=now + 1)
+    assert len(fake_line.calls()) == 1  # asked again after the usual week, not on every sync
+
+
+def test_changed_ids_keep_old_names_and_me(fake_line, archive_root, capsys):
+    folder = _rebound_archive(archive_root)
+    window = [msg(3, 2, "new mine", ME), msg(4, 3, "new hers", ALICE, reply_to="1")]
+    live = {ALICE: "Alice", ME: "Owner"}  # contacts no longer knows the old IDs
+    fake_line.scenario(base_rules(messages_rule(window), names=live))
+    for _ in range(2):  # the second sync must not forget what the first one remembered
+        code, _out = run_sync(capsys, CHAT)
+        assert code == 0
+        md = (folder / "messages.md").read_text(encoding="utf-8")
+        assert "**Me**: old mine" in md and "**Me**: new mine" in md
+        assert "**Alice**: old hers" in md and "**Alice**: new hers" in md
+        assert 'in reply to Me: "old mine"' in md
+        state = store.read_state(folder / "state.json", CHAT)
+        assert state["self_mid"] == ME and state["former_self_mids"] == [OLD_ME]
+    assert _cached(archive_root)[OLD_ALICE]["name"] == "Alice"
+    # old IDs never appear in the recent text listing, so it is not fetched for them
+    assert not [a for a in fake_line.argv_calls() if a[-1:] == ["--show-ids"]]
+
+
+def test_failed_whoami_keeps_the_self_ids(fake_line, archive_root, capsys):
+    folder = _rebound_archive(archive_root)
+    whoami = rule(["whoami", "--json"], exit=1, stderr="line: LINE request failed")
+    fake_line.scenario([whoami, *base_rules(messages_rule([msg(3, 2, "hi")]))])
+    run_sync(capsys, CHAT)
+    state = store.read_state(folder / "state.json", CHAT)
+    assert state["self_mid"] == OLD_ME and "former_self_mids" not in state
+
+
+def test_unchanged_login_adds_no_state_key(fake_line, archive_root, capsys):
+    fake_line.scenario(base_rules(messages_rule([msg(1, 0, "mine", ME)])))
+    run_sync(capsys, CHAT)
+    run_sync(capsys, CHAT)
+    state = store.read_state(archive_dir(archive_root) / "state.json", CHAT)
+    assert state["self_mid"] == ME and "former_self_mids" not in state
+
+
+def test_kept_name_of_a_group_member_still_follows_a_rename(fake_line, archive_root, capsys):
+    """Non-friends are `unavailable` in contacts; their new name comes from the text listing."""
+    _contacts(archive_root, **{BOB: {"name": "Bob", "ts": WEEK_AGO, "source": "messages-text"}})
+    text = "10:00  Robert\n       ID: 1\n       hi\n"
+    fake_line.scenario(
+        [
+            rule(["messages", CHAT, "--limit", "100", "--show-ids"], stdout=text),
+            rule(prefix=["contacts", "--mid"], stdout=[{"mid": BOB, "status": "unavailable"}]),
+            *base_rules(messages_rule([msg(1, 0, "hi", BOB)])),
+        ]
+    )
+    run_sync(capsys, CHAT)
+    md = (archive_dir(archive_root) / "messages.md").read_text(encoding="utf-8")
+    assert "**Robert**: hi" in md
+    assert "stale" not in _cached(archive_root)[BOB]
+
+
+def test_note_self_mid_switching_back_and_merge_carry_over(tmp_path):
+    state = {"self_mid": OLD_ME}
+    store.note_self_mid(state, ME)
+    store.note_self_mid(state, OLD_ME)  # back to the first login
+    assert state == {"self_mid": OLD_ME, "former_self_mids": [ME]}
+
+    new, old = tmp_path / f"Family__{CHAT}", tmp_path / f"{CHAT}__Family"
+    for folder, own in ((new, {"self_mid": ME}), (old, state)):
+        store.write_jsonl(folder / "messages.jsonl", [msg(1, 0)])
+        store.write_json(folder / "state.json", {**store.new_state(CHAT), **own})
+    kept, warnings = store.merge_chat_dirs(tmp_path, CHAT)
+    merged = store.read_state(kept / "state.json", CHAT)
+    assert warnings == [] and merged["self_mid"] == ME
+    assert merged["former_self_mids"] == [OLD_ME]

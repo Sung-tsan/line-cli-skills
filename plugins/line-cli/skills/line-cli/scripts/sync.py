@@ -83,6 +83,10 @@ class Fetched:
     page_limit_hit: bool = False
 
 
+def _wants_name(entry: dict[str, Any]) -> bool:
+    return not entry.get("name") or bool(entry.get("stale"))
+
+
 @dataclass
 class Syncer:
     config: Config
@@ -200,7 +204,7 @@ class Syncer:
                 name
                 and isinstance(mid, str)
                 and mid
-                and not (self._cache or {}).get(mid, {}).get("name")
+                and _wants_name((self._cache or {}).get(mid, {}))
             ):
                 self._cache[mid] = {"name": name, "ts": now_ms, "source": "messages-text"}
                 gained = True
@@ -262,9 +266,11 @@ class Syncer:
             for m in dict.fromkeys(names.mids_in(records))
             if m[:1].lower() == "u" and not self._cache.get(m, {}).get("name")
         ]
-        if unresolved and self._text_fallback(chat_id, records, now_ms):
+        # a kept (stale) name can only be refreshed for someone who wrote in the fetched pages
+        stale = any(self._cache.get(r.get("from") or "", {}).get("stale") for r in fetched)
+        if (unresolved or stale) and self._text_fallback(chat_id, records, now_ms):
             changed = True
-            if all(self._cache.get(m, {}).get("name") for m in unresolved):
+            if unresolved and all(self._cache.get(m, {}).get("name") for m in unresolved):
                 warnings = [w for w in warnings if w not in name_warnings]
         name_by_mid = names.name_map(self._cache)
         fresh_name = name_hint or (name_by_mid.get(chat_id) if chat_id[:1].lower() == "u" else None)
@@ -384,6 +390,7 @@ class Syncer:
 
         # --- state, names cache, messages.md
         newest = max(records, key=_time, default=None)
+        store.note_self_mid(state, self.self_mid())
         state.update(
             {
                 "name": chat_name,
@@ -404,7 +411,7 @@ class Syncer:
             records,
             chat_id=chat_id,
             chat_name=chat_name,
-            names=name_by_mid,
+            names=names.with_former_self(name_by_mid, state),
             self_mid=self.self_mid(),
             files=stored,
             failures=state["failed_files"],

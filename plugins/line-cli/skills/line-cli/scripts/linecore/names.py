@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import Any
 
 from . import runner
 from .config import Config
-from .store import CONTACTS_NAME, read_json, write_json
+from .render import SELF_LABEL
+from .store import CONTACTS_NAME, former_self_mids, read_json, write_json
 
 TTL_RESOLVED_MS = 7 * 24 * 3600 * 1000  # names change rarely
 TTL_EMPTY_MS = 24 * 3600 * 1000  # unavailable / nameless: look again after a day
@@ -54,7 +55,12 @@ def refresh_names(
     config: Config | None = None,
     binary: str | None = None,
 ) -> tuple[bool, list[str]]:
-    """Look up MIDs that are missing or stale. Returns (cache_changed, warnings)."""
+    """Look up MIDs that are missing or stale. Returns (cache_changed, warnings).
+
+    A known name is never replaced by an empty one: a sender LINE no longer resolves (for example
+    an ID from before the login channel changed) keeps the last name, marked ``stale``, and is
+    asked again after the usual week.
+    """
     wanted = (m for m in dict.fromkeys(mids) if isinstance(m, str) and m)
     need = [m for m in wanted if _stale(cache.get(m), now_ms)]
     changed = False
@@ -74,13 +80,22 @@ def refresh_names(
         for mid in chunk:
             row = rows.get(mid)
             name = effective_name(row) if row and row.get("status") != "unavailable" else ""
-            cache[mid] = {"name": name, "ts": now_ms}
+            known = cache.get(mid) or {}
+            if not name and known.get("name"):
+                cache[mid] = {**known, "ts": now_ms, "stale": True}
+            else:
+                cache[mid] = {"name": name, "ts": now_ms}
             changed = True
     return changed, warnings
 
 
 def name_map(cache: dict[str, dict[str, Any]]) -> dict[str, str]:
     return {mid: entry.get("name") or "" for mid, entry in cache.items()}
+
+
+def with_former_self(name_by_mid: Mapping[str, str], state: Mapping[str, Any]) -> dict[str, str]:
+    """A copy of the name map in which the user's former IDs of this archive read as ``Me``."""
+    return {**name_by_mid, **dict.fromkeys(former_self_mids(state), SELF_LABEL)}
 
 
 def mids_in(records: Iterable[dict[str, Any]]) -> list[str]:

@@ -116,3 +116,13 @@ def test_own_messages_show_me_from_state(chat_dir, capsys):
     store.write_json(chat_dir / store.STATE_NAME, {"self_mid": ME})
     code, out = run(capsys, str(chat_dir), "--message", "1")
     assert code == 0 and out["target"]["sender"] == "Me"
+
+
+def test_messages_of_a_former_login_show_me(chat_dir, capsys):
+    """BOB plays the user's ID from before the login channel changed."""
+    store.write_json(chat_dir / store.STATE_NAME, {"self_mid": ME, "former_self_mids": [BOB]})
+    code, out = run(capsys, str(chat_dir), "--message", "1")
+    assert code == 0 and out["target"]["sender"] == "Me"
+    assert [r["sender"] for r in out["replies"]] == ["Alice", "Me"]
+    code, out = run(capsys, str(chat_dir), "--text", "33 items", "--from", "Me")
+    assert code == 3 and {c["id"] for c in out["candidates"]} == {"1", "6"}

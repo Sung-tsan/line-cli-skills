@@ -135,7 +135,8 @@ Rules that apply to every method:
   LINE for Chrome and works until then. `line doctor` (and `setup.py --doctor`, item `transport`)
   shows the transport: `legy` or `chrome`. To switch: `line logout` (a write: ask first; it revokes
   the session on LINE, `--local-only` only deletes the local copy), then `login.py --yes`. The new
-  sign-in does not reuse the old certificate or Letter Sealing keys. On LEGY some official and
+  sign-in does not reuse the old certificate or Letter Sealing keys. Chat and sender IDs change with
+  the transport, message IDs do not (see [archive.md](archive.md), "When IDs change"). On LEGY some official and
   business accounts are shown without a name, and `line watch` long-polls instead of streaming.
   If LINE stops accepting the built-in app version before a line-cli update,
   `LINE_CLI_LEGY_APP_VERSION` (for example `26.7.1`) overrides it.

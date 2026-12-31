@@ -195,7 +195,9 @@ def main(argv: list[str] | None = None) -> int:
     if not cache:
         cache = names_mod.load_cache(folder.parent)
     names = names_mod.name_map(cache)
-    self_mid = store.read_json(folder / store.STATE_NAME, {}).get("self_mid")
+    state = store.read_json(folder / store.STATE_NAME, {})
+    names = names_mod.with_former_self(names, state)
+    self_mid = state.get("self_mid")
     if isinstance(self_mid, str) and self_mid:
         names[self_mid] = "Me"  # recorded by sync.py; no live whoami call needed
 

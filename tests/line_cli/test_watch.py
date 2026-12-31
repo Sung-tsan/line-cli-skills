@@ -7,6 +7,7 @@ import json
 import shutil
 import threading
 import time
+from datetime import UTC, datetime
 
 import pytest
 from linecore import store
@@ -974,3 +975,22 @@ def test_archived_chat_ids_ignores_a_chat_named_like_another_chats_id(archive_ro
     assert loop.archives(CHAT) and loop.archives(own)
     gone = "C" + "Y" * 43
     assert not loop.archives(gone)
+
+
+def test_local_render_labels_old_and_new_own_messages_as_me(archive_root, fake_line):
+    """The login changed since the last sync: state.json still holds the old self_mid (BOB)."""
+    fake_line.scenario([])
+    folder = named_chat(archive_root)
+    state = {**store.new_state(CHAT), "name": "Family", "self_mid": BOB}
+    store.write_json(folder / "state.json", state)
+    store.write_jsonl(
+        folder / "messages.jsonl",
+        [msg(1, 0, "old mine", BOB), msg(2, 1, "new mine", ME), msg(3, 2, "hers", ALICE)],
+    )
+    config, _ = load_config_safe()
+    for live in (ME, None):  # None: whoami failed at start; the remembered IDs still count
+        assert watch.render_local(config, CHAT, live, datetime.now(UTC))
+        md = (folder / "messages.md").read_text(encoding="utf-8")
+        assert "**Me**: old mine" in md and "**Me**: new mine" in md and "**Alice**: hers" in md
+    state = store.read_state(folder / "state.json", CHAT)
+    assert state["self_mid"] == ME and state["former_self_mids"] == [BOB]

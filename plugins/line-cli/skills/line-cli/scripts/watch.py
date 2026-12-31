@@ -353,6 +353,7 @@ def render_local(config: Config, chat_id: str, self_mid: str | None, now: dateti
         return False
     records, _ = store.read_jsonl(folder / store.JSONL_NAME)
     state = store.read_state(folder / store.STATE_NAME, chat_id)
+    store.note_self_mid(state, self_mid)  # the login may have changed since the last sync
     name_by_mid = names.name_map(names.load_cache(root))
     chat_name = state.get("name") or store.folder_label(folder, chat_id)
     emoji_index, _ = emoji.ensure(root, emoji.keys_in(records), now=now, download=False)
@@ -360,7 +361,7 @@ def render_local(config: Config, chat_id: str, self_mid: str | None, now: dateti
         records,
         chat_id=chat_id,
         chat_name=chat_name,
-        names=name_by_mid,
+        names=names.with_former_self(name_by_mid, state),
         self_mid=state.get("self_mid") or self_mid,
         files=media.index_files(folder / store.FILES_DIRNAME),
         failures=state["failed_files"],

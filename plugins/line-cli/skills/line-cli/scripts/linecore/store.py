@@ -361,6 +361,31 @@ def read_state(path: Path, chat_id: str) -> dict[str, Any]:
     return base
 
 
+def former_self_mids(state: Mapping[str, Any]) -> list[str]:
+    """The user's own MIDs from before a login channel change (state key, absent when none)."""
+    value = state.get("former_self_mids")
+    return [m for m in value if isinstance(m, str) and m] if isinstance(value, list) else []
+
+
+def _add_former_self_mids(state: dict[str, Any], mids: Iterable[Any]) -> None:
+    current = state.get("self_mid")
+    known = dict.fromkeys([*former_self_mids(state), *mids])
+    former = [m for m in known if isinstance(m, str) and m and m != current]
+    if former or "former_self_mids" in state:
+        state["former_self_mids"] = former
+
+
+def note_self_mid(state: dict[str, Any], live_mid: str | None) -> None:
+    """Make ``live_mid`` the archive's ``self_mid``, remembering a different stored one.
+
+    Does nothing when the live MID is unknown, nothing is stored yet, or both are the same.
+    """
+    stored = state.get("self_mid")
+    if live_mid and stored and stored != live_mid:
+        state["self_mid"] = live_mid
+        _add_former_self_mids(state, [stored])
+
+
 # ---------------------------------------------------------------- merging duplicate folders
 
 
@@ -481,6 +506,9 @@ def merge_chat_dirs(archive_root: Path, chat_id: str) -> tuple[Path | None, list
         )
         if not state.get("name") and src_state.get("name"):
             state["name"] = src_state["name"]
+        if not state.get("self_mid") and src_state.get("self_mid"):
+            state["self_mid"] = src_state["self_mid"]
+        _add_former_self_mids(state, [*former_self_mids(src_state), src_state.get("self_mid")])
         if not src_warnings:
             mergeable.append(source)
 

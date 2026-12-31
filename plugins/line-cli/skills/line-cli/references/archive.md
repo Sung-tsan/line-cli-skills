@@ -14,6 +14,7 @@ runs this same sync logic for the chats that received messages.
 
 - Command line
 - Archive layout
+- When IDs change
 - Replies, reactions and thread.py
 - LINE emoji cache and emoji.py
 - Stability for integrations
@@ -60,7 +61,8 @@ sync.py --all [same options]
 `- <chat name>__<chat_id>/            keyed by ID; a rename only changes the part before "__"
    |- messages.jsonl                  source of truth: one raw `line messages --json` item per line
    |- messages.md                     generated for reading; times are local to the machine
-   |- state.json                      last sync time, newest message, gaps, failed downloads, self_mid
+   |- state.json                      last sync time, newest message, gaps, failed downloads, self_mid,
+   |                                  former_self_mids (only after the user's own ID changed)
    `- files/                          <YYYYMMDD-HHMMSS>_<message_id>.<ext>
 ```
 
@@ -78,7 +80,7 @@ sync.py --all [same options]
   canonical one before doing anything else: `messages.jsonl` is unioned by message ID (a decrypted
   copy beats `decryption_failed`, reactions and `possibly_unsent_at` are unioned, otherwise the
   copy from the newer sync wins), `state.json` is merged (failed downloads unioned, latest sync
-  time, newest message recomputed), and `files/` entries are moved (same name and identical
+  time, newest message recomputed, own IDs unioned), and `files/` entries are moved (same name and identical
   content keeps one, same name with different content keeps both with a `-1` suffix). The emptied
   folders are removed; a folder that still holds anything unexpected is left alone and reported
   as a warning. Idempotent.
@@ -87,7 +89,8 @@ sync.py --all [same options]
 - Reactions and decryption results of the fetched messages are refreshed. A
   readable copy is never replaced by a failed decryption.
 - `messages.md`: one `## YYYY-MM-DD` section per day, one line per message
-  (`- 14:03 **Sender**: text`), continuation lines indented, `Me` for the user's own messages.
+  (`- 14:03 **Sender**: text`), continuation lines indented, `Me` for the user's own messages
+  (sent under the current or a former ID, see "When IDs change").
   Attachments are relative links (`[Image](files/...)`); failures read `[Image] expired ...`,
   `[Video] over 20 MiB, not downloaded`, `[File: x.zip] external link, cannot be downloaded`.
   Other content types read `[System event (type 18)]` or `[Unsupported content (type N)]`
@@ -105,6 +108,21 @@ sync.py --all [same options]
 - File extensions: content type 1 `.jpg`, 2 `.mp4`, 3 `.m4a`, 14 the sanitized extension of
   `file_name` (`.bin` if none). The first bytes of the file then correct the extension for jpg,
   png, gif, webp, mp4, m4a and pdf. An existing file is never overwritten (a `-1` suffix is added).
+
+## When IDs change
+
+A different login channel (LINE for Chrome to LEGY) gives every chat and every sender, the user
+included, a new ID; message IDs stay the same. Archived messages keep the sender IDs they were saved
+with, so an archive can hold both kinds. Two rules keep it readable:
+
+- A known name in `contacts.json` is never replaced by an empty one. When LINE no longer resolves an
+  ID, the last name stays, the entry is marked `"stale": true`, and the ID is asked again after a week.
+  If that sender wrote in the pages a sync just fetched, the name is also re-read from the chat text.
+- When sync or `watch.py` sees that the live `self_mid` differs from the one in `state.json`, the
+  stored one moves to `former_self_mids`. `messages.md` and `thread.py` show both as `Me`. The key is
+  absent when the ID never changed. It cannot be filled in afterwards if `self_mid` was already
+  overwritten by an older version of this skill. Signing in with another LINE account counts as a
+  change too: that account's earlier messages also read `Me`.
 
 ## Replies, reactions and thread.py
 
