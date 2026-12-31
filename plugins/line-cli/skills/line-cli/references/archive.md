@@ -15,6 +15,7 @@ runs this same sync logic for the chats that received messages.
 - Command line
 - Archive layout
 - When IDs change
+- Moving old folders to new chat IDs: migrate_archive.py
 - Replies, reactions and thread.py
 - LINE emoji cache and emoji.py
 - Stability for integrations
@@ -63,7 +64,8 @@ sync.py --all [same options]
    |- messages.jsonl                  source of truth: one raw `line messages --json` item per line
    |- messages.md                     generated for reading; times are local to the machine
    |- state.json                      last sync time, newest message, gaps, failed downloads, self_mid,
-   |                                  former_self_mids (only after the user's own ID changed)
+   |                                  former_self_mids (only after the user's own ID changed),
+   |                                  id_migrations (only after migrate_archive.py)
    `- files/                          <YYYYMMDD-HHMMSS>_<message_id>.<ext>
 ```
 
@@ -118,8 +120,9 @@ with.
 
 Archives are keyed by chat ID, so a sync under the new chat ID starts a new, separate folder. The
 folder under the old ID is not continued and gets no new messages until it is re-bound to the new ID
-(the ID in the folder name and `chat_id` in `state.json`). Until then neither folder is the whole
-history: look for a second folder with the same chat name and say so when reporting.
+(the ID in the folder name and `chat_id` in `state.json`), which `migrate_archive.py` does (next
+section). Until then neither folder is the whole history: look for a second folder with the same chat
+name and say so when reporting.
 
 A re-bound archive holds both kinds of sender ID. Two rules keep it readable:
 
@@ -132,6 +135,76 @@ A re-bound archive holds both kinds of sender ID. Two rules keep it readable:
   absent when the ID never changed. It cannot be filled in afterwards if `self_mid` was already
   overwritten by an older version of this skill. Signing in with another LINE account counts as a
   change too: that account's earlier messages also read `Me`.
+
+## Moving old folders to new chat IDs: migrate_archive.py
+
+```
+migrate_archive.py [--map OLD_ID=NEW_ID ...] [--accept-name-only]     # dry run
+migrate_archive.py --yes --plan HASH [--accept-name-only]             # apply exactly that plan
+both: [--max-pages N] [--delay SECONDS] [--json]
+```
+
+Run it after the new login and, if possible, before the first sync of the affected chats. It only
+reads from LINE (`doctor`, `whoami`, `chats`, `contacts`, `messages`) and never sends anything. It
+refuses to run while `line watch` runs (exit `3`): stop `watch.py` first, also when it is only waiting
+to restart, and do not run `sync.py` at the same moment.
+
+**Dry run.** Every folder whose chat ID is missing from LINE's complete chat list is an orphan. Only
+`_line_emoji` and `_id_migration` are skipped; other names that start with `_` can be chats. The chat's
+stored name is looked up (exact, unique, both searches complete, same chat type), then the history LINE
+serves for the chat found is compared with the archive. No chat folder is changed; the plan is saved
+in `_id_migration/`. The output lists each orphan once:
+
+| Group | Meaning |
+|---|---|
+| `ready` | Will be applied with this `plan`. `evidence` is `proven`, or `name_only` with `--accept-name-only` |
+| `name_only` | Name and type match, but no shared message was possible. `reason`: `no_history_served`, `served_history_starts_after_archive` or `archive_has_no_dated_message`. Not applied without the flag |
+| `needs_user` | `ambiguous`, `inexact`, `incomplete` (try again later), `no_name`, `type_mismatch`, `duplicate_source`, `duplicate_target`, `target_taken`, `contradiction`, `not_reached` (raise `--max-pages`), `unproven_map`, `unreadable_lines` |
+| `not_found` | A complete lookup found no such chat: probably left. The folder stays readable as it is |
+| `failed` | LINE or the folder could not be read (`lookup_error`, `read_failed`, `unreadable`) |
+
+- `proven`: at least one archived message ID with the same `created_time` is in the served history. A
+  sync that ends with `gap_possible: false` is **not** such proof.
+- `contradiction`, never applied, whatever flags are given: a message ID that is in the archive with
+  another `created_time`, or with another readable text (SHA-256 of content type and text; senders and
+  copies that could not be decrypted are ignored); or served history that reaches back into the
+  archived period without one shared message.
+- A new channel may serve only the last days of a chat, or nothing for a quiet one, so `name_only` is
+  common. A same-named different chat cannot be excluded then: the user has to recognise the pair.
+- `--map OLD_ID=NEW_ID` (dry run only, repeatable) gives the chat when the name is missing, changed or
+  ambiguous. It replaces the name lookup only: such a row must still be `proven`.
+- `unknown_history` `{from, to}` (UTC): messages written between the last sync and the oldest message
+  LINE still serves are in neither place; `to: null` means that LINE serves none at all. **No later
+  sync reports this hole** (exhausted history is not a gap for `sync.py`), so tell the user.
+- Also listed: `unrecognized` folders (no chat ID in the name), `unfinished_plans`, and
+  `config_references` (old IDs in `watch.vip_chats` / `watch.archive_chats`; the user has to change
+  them, `config.toml` is never edited).
+
+**Apply.** First everything is compared with the plan: if a folder changed, nothing is applied (exit
+`3`). Then, folder by folder, the evidence is read again, a backup is made, and the folder is renamed
+to `<name>__<new id>`, or merged into the folder a sync already created for the new ID (same lossless
+merge as above). `state.json` gets the new `chat_id`, the current `self_mid` (the old one moves to
+`former_self_mids`), the hole as an entry in `gaps` (shown by the gap marker once the message after it
+is archived), and `id_migrations` (`old_id`, `evidence`, `unknown_history`, `plan`, `migrated_at`).
+Messages keep their old sender IDs. Results per folder: `migrated`, `already_done`, `unproven`,
+`changed_since_plan`, `failed` (not migrated, or the journal could not be written), `rolled_back`,
+`rollback_failed`, `not_attempted`.
+
+- Afterwards sync every ID in `sync_next` by ID, with `--backfill` where `needs_backfill` is true (a
+  merge left a hole that LINE can still fill). Do not use `--all`: it also archives other chats.
+- A local failure puts that folder back. After a crash, run the same `--yes --plan` command again: it
+  finishes the folder from its current content, messages synced since then included. Rolling back only
+  moves folders (`moved_aside`); it never overwrites or deletes one.
+- Running a finished plan again changes nothing (exit `0`).
+
+`_id_migration/` (mode 0700, JSON files 0600; private like the archive) holds `plan-<HASH>.json`, the
+journal `run-<HASH>.json`, `id_map.json` (old to new chat IDs with their evidence) and
+`backup-<HASH>/` (`state.json` for a rename, both complete folders for a merge). Nothing there is
+deleted automatically; the user may delete the backups once satisfied. There is no undo command.
+
+Exit codes: `0` dry run: only `ready` or `not_found` folders, or none; apply: all done. `1` LINE or
+the archive could not be read (an unreadable `archive_root` is an error, never "no orphans"), or a
+folder failed. `2` usage or invalid `config.toml`. `3` needs the user.
 
 ## Replies, reactions and thread.py
 
@@ -197,7 +270,7 @@ Other tools may build on the archive. These parts are stable:
 2. **Chat folders** are `<name>__<chat_id>` (or just `<chat_id>` when the name is unknown) and hold
    `messages.jsonl`; attachments are `files/<YYYYMMDD-HHMMSS>_<message_id>.<ext>`.
 3. **Other entries in `archive_root` are not chats.** Directories that are not chats always start with
-   `_` (for example `_line_emoji/`) and never end with `__<chat_id>`; files live at the root (for
+   `_` (`_line_emoji/`, `_id_migration/`) and never end with `__<chat_id>`; files live at the root (for
    example `contacts.json`, the name cache: `{"schema": 1, "names": {"<mid>": {"name": "...", "ts": ms}}}`).
    Skip every directory whose name starts with `_`.
 4. **Read `messages.jsonl`, not `messages.md`.** `messages.md` is for people and its line format may

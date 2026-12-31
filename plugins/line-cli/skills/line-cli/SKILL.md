@@ -433,6 +433,15 @@ safe to run before every question about a chat, and the user can also ask for it
 ("update my LINE archive"). Archive layout, settings and limits:
 [references/archive.md](references/archive.md).
 
+**After a login through another channel** (for example LINE for Chrome to LEGY) every chat has a new
+ID, and the old folders are no longer continued. Before syncing those chats, run the dry run of
+`python "<SKILL_DIR>/scripts/migrate_archive.py"` (stop `watch.py` first). It changes no chat folder.
+Show the user every pair under `ready`, and separately those under `name_only`: they match by name
+only, without proof. Apply with `--yes --plan HASH` only after an explicit yes; `--accept-name-only`
+(on both runs) only if the user accepts exactly that. Then sync each ID in `sync_next` and tell the
+user every `unknown_history` range. Read "Moving old folders to new chat IDs" in
+[references/archive.md](references/archive.md) first.
+
 ## Live archive and VIP notifications: watch.py
 
 `watch.py` is a long-running process: it runs `line --read-only watch --json` (always `--json`, so

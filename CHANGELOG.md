@@ -40,6 +40,20 @@ now pins v0.9.2 (and also knows v0.9.1). Nothing was run live on v0.9.2.
 - The preview starts every line of the message with `| `, so a message cannot imitate the end of the
   preview, and also spells out blank letters (such as U+3164) and joiners outside an emoji.
 
+### Added
+- `migrate_archive.py` moves archive folders to the new chat IDs after the login channel changed: a
+  dry run, then `--yes --plan HASH`. A folder is `proven` when an archived message ID with the same
+  time is in the history LINE serves for the chat found by name. Where LINE serves no such history the
+  match is `name_only`; it is listed separately and applied only with `--accept-name-only` on both
+  runs. Contradictions are never applied. If a sync already made a folder for the new ID, the two are
+  merged without losing a message.
+- It reports the period that neither the archive nor LINE covers (`unknown_history`) and keeps it in
+  `state.json` (`gaps`, and the new key `id_migrations`), because no later sync would report it.
+- Backups, a journal, the ID mapping and the plans are kept in `<archive_root>/_id_migration/`. A local
+  failure is rolled back, an interrupted run is finished by the same command, and neither overwrites
+  messages that arrived meanwhile. It refuses to run while `line watch` runs. `config.toml` entries
+  with old IDs are reported, not edited. Tested against a fake `line` only, not live.
+
 ### Fixed
 - `LINE rejected the recipient's Letter Sealing key ...` is reported as "nothing was sent" only when
   `line` says so. Its `inspect history before retrying` variant is now a plain `error` that may have
@@ -67,7 +81,7 @@ now pins v0.9.2 (and also knows v0.9.1). Nothing was run live on v0.9.2.
   `former_self_mids`. Archives whose IDs never changed are unaffected. When `whoami` fails during a
   sync, `messages.md` uses the stored `self_mid`, so own messages still read `Me`.
 - Docs: after such a change a sync under the new chat ID starts a new archive folder; the old one is
-  not continued until it is re-bound.
+  not continued until it is re-bound (`migrate_archive.py`).
 - Tests can no longer run a `line` installed on the developer's machine: discovery is limited to
   each test's temporary directory, in-process and in spawned scripts (absolute known install paths
   such as `/opt/homebrew/bin/line` were still found).
