@@ -21,6 +21,7 @@ runs this same sync logic for the chats that received messages.
 - Stability for integrations
 - Configuration
 - What a sync does
+- Attachments without a file
 - Summary JSON
 - Limits and heuristics
 - Privacy
@@ -37,8 +38,9 @@ sync.py --all [same options]
   An ambiguous name, or a lookup that was incomplete (a search failed), exits `3` with the
   candidates and syncs nothing; no match exits `4`.
 - `--types` and `--max-bytes` override `download.types` and `download.max_bytes` for this run.
-  `--no-download` archives text only; attachments then show as "not downloaded" and are picked up
-  by a later sync while they are still inside the range it fetches (at least the latest 100 messages).
+  `--no-download` archives text only. Do not use it just to save time: attachments then show as
+  "not downloaded yet" and are lost unless a sync with downloads runs while LINE still has them
+  (about 14 days), see "Attachments without a file".
 - `--max-pages N` (default 10): history pages of 100 one run reads at most, per chat.
 - `--backfill`: keep paging back past the archive until LINE reports no older history
   (`exhausted`) or `--max-pages` is reached. Without it a first sync reads one page and a later
@@ -63,7 +65,8 @@ sync.py --all [same options]
 `- <chat name>__<chat_id>/            keyed by ID; a rename only changes the part before "__"
    |- messages.jsonl                  source of truth: one raw `line messages --json` item per line
    |- messages.md                     generated for reading; times are local to the machine
-   |- state.json                      last sync time, newest message, gaps, failed downloads, self_mid,
+   |- state.json                      last sync time, newest message, gaps, attachments without a file
+   |                                  (`failed_files`), self_mid,
    |                                  former_self_mids (only after the user's own ID changed),
    |                                  id_migrations (only after migrate_archive.py)
    `- files/                          <YYYYMMDD-HHMMSS>_<message_id>.<ext>
@@ -82,7 +85,8 @@ sync.py --all [same options]
   `<id>__<name>` left by a concurrent run of older code), the next sync merges them into the
   canonical one before doing anything else: `messages.jsonl` is unioned by message ID (a decrypted
   copy beats `decryption_failed`, reactions and `possibly_unsent_at` are unioned, otherwise the
-  copy from the newer sync wins), `state.json` is merged (failed downloads unioned, latest sync
+  copy from the newer sync wins), `state.json` is merged (`failed_files` unioned, a real
+  attempt beating a "not tried" note, latest sync
   time, newest message recomputed, own IDs unioned), and `files/` entries are moved (same name and identical
   content keeps one, same name with different content keeps both with a `-1` suffix). The emptied
   folders are removed; a folder that still holds anything unexpected is left alone and reported
@@ -95,7 +99,8 @@ sync.py --all [same options]
   (`- 14:03 **Sender**: text`), continuation lines indented, `Me` for the user's own messages
   (sent under the current or a former ID, see "When IDs change").
   Attachments are relative links (`[Image](files/...)`); failures read `[Image] expired ...`,
-  `[Video] over 20 MiB, not downloaded`, `[File: x.zip] external link, cannot be downloaded`.
+  `[Video] over 20 MiB, not downloaded`, `[File: x.zip] external link, cannot be downloaded`,
+  `[Image] not downloaded yet (...)`, `[Image] not saved in time (...)`.
   Other content types read `[System event (type 18)]` or `[Unsupported content (type N)]`
   (stickers, contact cards and rich messages have their own labels); no meaning is guessed.
   Between two messages more than `render.quiet_gap_days` days apart (default 3, `0` disables) a line
@@ -293,7 +298,7 @@ Other tools may build on the archive. These parts are stable:
 
 1. **`sync.py` command line and summary JSON.** The options and the fields `chat_id`, `archive_dir`,
    `messages_md`, `new_messages`, `new_messages_from_line`, `new_files`, `failed_files`,
-   `gap_possible` and `warnings` (and the other fields listed under "Summary JSON", including `gap`) are not renamed or
+   `missing_files`, `gap_possible` and `warnings` (and the other fields listed under "Summary JSON", including `gap`) are not renamed or
    removed. Changes are additive only; anything else is marked **BREAKING** in `CHANGELOG.md`.
 2. **Chat folders** are `<name>__<chat_id>` (or just `<chat_id>` when the name is unknown) and hold
    `messages.jsonl`; attachments are `files/<YYYYMMDD-HHMMSS>_<message_id>.<ext>`.
@@ -345,7 +350,7 @@ archive folder.
 `max_bytes` cannot raise the CLI's default 20 MiB limit (the archive never passes `--max-size`);
 it can only lower it. A file over the limit is
 removed again after download and recorded as `too_large`; raising the limit later retries it while
-it is still inside the range a later sync fetches (at least the latest 100 messages).
+LINE still has it.
 
 ## What a sync does
 
@@ -359,13 +364,37 @@ it is still inside the range a later sync fetches (at least the latest 100 messa
    stored in `contacts.json` like any other name. `--all` also names folders of active chats from
    `chats --limit 0 --show-ids`.
 2. Merge by message ID: new IDs are appended, known IDs refreshed. Nothing is ever deleted.
-3. Download every attachment of the fetched pages that has no file yet and whose type is allowed.
+3. Download every attachment of the fetched pages that has no file yet and whose type is allowed,
+   then catch up on older ones (next section).
    Permanent failures (`expired`, `external`, `too_large`) are recorded in `state.json` and not
    retried; transient ones (for example `processing`, network) are tried again next sync. A login or
-   storage problem stops the downloads for that chat without recording anything against messages.
+   storage problem stops the downloads for that chat; what is left is noted as `stopped`, not as failed.
 4. Rewrite `messages.md` and `state.json` (atomically: temp file, then rename).
 
 Video and audio are not transcribed during sync; use `media-digest` on a single file when needed.
+
+## Attachments without a file
+
+LINE serves about the last 14 days of a chat (observed, not promised by LINE), and `line download`
+finds a message only there, and only within the newest 1000 messages. After that a file cannot be
+saved any more.
+
+- Every sync leaves a record in `failed_files` of `state.json` for each archived attachment that has
+  no file, whether or not it was in the fetched pages. Besides the failures of real attempts, `reason`
+  can be: `no_download`, `type_excluded` (`--types` or `download.types`), `stopped` (a login or storage
+  problem ended the downloads), `queued` (over the limit below) or `aged_out` (never saved, more than
+  15 days old: 14 plus a day of margin). `was` keeps the reason of an earlier real attempt. Archives
+  written by older versions, which kept no such record, are covered: the missing file is what counts.
+- **Catch-up**: an ordinary sync also downloads attachments that are not in the pages it just read,
+  while they are at most 15 days old. The new pages come first; then the oldest, because they expire
+  first, and after them the ones that failed before. At most 20 attempts per chat and 100 per run
+  (`--all`, or one round of `watch.py`), and no new one after 60 seconds per chat or 300 per run. A
+  failure that is not about the file (login, network, `busy`, unexplained) ends the catch-up of that
+  chat. `--no-download`, the types and the size limit apply as usual. Nothing is asked for when LINE
+  returned no message at all for the chat.
+- `message_not_found` and `lookup_incomplete` (more than 1000 newer messages) are final for a message
+  that is not in the pages just read. A lookup that only ran out of time is tried again.
+- `watch.py` keeps the records when it re-renders a chat, and adds missing ones at its next full sync.
 
 ## Summary JSON
 
@@ -373,11 +402,23 @@ Video and audio are not transcribed during sync; use `media-digest` on a single 
 `messages.md` line of the new messages, `null` if none), `total_messages`, `pages` (history pages
 read), `new_files[]`
 (`message_id`, `type`, `path`, `file`, `bytes`), `failed_files[]` (`message_id`, `type`, `reason`,
-`kind`, `message`; only attempts made in this run), `possibly_unsent[]` (`message_id`,
+`kind`, `message`; only attempts made in this run, catch-up included), `missing_files` (see below),
+`possibly_unsent[]` (`message_id`,
 `created_time`, `from`, `excerpt`; newly detected in this run), `gap_possible`, `gap` (`null`, or
 `{after_id, before_id, from, to}` with the missing range as UTC ISO times; detected in this run),
 `warnings[]`.
 `archive_dir` is `null` for a chat with no messages (nothing is created for it).
+
+`new_files[]` also holds older attachments fetched by the catch-up, so it can be non-empty with
+`new_messages: 0`. `missing_files` is about the whole chat, not only this run:
+
+- `count`: attachments without a file that a later sync can still fetch; `reasons`: the same split by
+  reason (`{"no_download": 3, "queued": 2}`, or the reason of a failed attempt that will be repeated);
+  `oldest`: the time of the oldest one (UTC), which is lost first, or `null`.
+- `lost`: attachments that were never saved and that LINE no longer offers. Only a number, never a
+  warning. `too_large` and `external` ones are in neither number.
+- A warning says how many attachments this run did not even try although the settings in
+  `config.toml` want them (`--no-download`, `--types`, an error, or the limit).
 
 ## Limits and heuristics
 

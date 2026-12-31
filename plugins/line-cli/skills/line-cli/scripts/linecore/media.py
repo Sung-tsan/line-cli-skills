@@ -17,7 +17,7 @@ from typing import Any
 
 from . import runner
 from .config import Config
-from .store import safe_id
+from .store import safe_id, untried
 
 TYPE_BY_CONTENT = {1: "image", 2: "video", 3: "audio", 14: "file"}
 CONTENT_BY_TYPE = {v: k for k, v in TYPE_BY_CONTENT.items()}
@@ -27,6 +27,14 @@ LABEL = {"image": "Image", "video": "Video", "audio": "Audio", "file": "File"}
 # Failure reasons that are final (retrying cannot help) vs worth another attempt next sync.
 UPSTREAM_CAP_BYTES = 20 * 1024 * 1024  # the CLI's default limit; larger is refused
 PERMANENT = {"expired", "external", "too_large", "auth_failed"}
+# Final too, unless a sync just read the message from LINE's history again.
+OUT_OF_HISTORY = {"message_not_found", "lookup_incomplete"}
+LOST = OUT_OF_HISTORY | {"expired", "aged_out"}  # never saved, and LINE no longer offers it
+
+# LINE serves about the last 14 days of a chat and `line download` finds a message only there.
+# One day of margin: a try too many is answered once, a try too few loses the file.
+CATCH_UP_DAYS = 15
+LOOKUP_DEPTH = 1000  # `line download` looks at no more than this many messages, newest first
 _REASON_BY_KIND = {
     "attachment_expired": "expired",
     "attachment_external": "external",
@@ -224,12 +232,38 @@ def failure_record(record: Mapping[str, Any], result: DownloadResult, now_iso: s
     return out
 
 
-def should_retry(failure: Mapping[str, Any] | None, max_bytes: int) -> bool:
-    """Whether an earlier failure is worth another attempt now."""
+def untried_record(
+    record: Mapping[str, Any], reason: str, now_iso: str, previous: Mapping[str, Any] | None
+) -> dict[str, Any]:
+    """The note for an attachment that has no file and was not tried (see UNTRIED_REASONS)."""
+    out = {"reason": reason, "content_type": record.get("content_type"), "at": now_iso}
+    if previous and not untried(previous):
+        out["was"] = previous.get("reason")  # what an earlier attempt ended with
+    return out
+
+
+def out_of_reach(created_ms: int, now_ms: int, newer: int) -> str | None:
+    """Why `line download` cannot find an archived message any more; None when it may.
+
+    ``newer`` is the number of archived messages that are newer than it.
+    """
+    if created_ms < now_ms - CATCH_UP_DAYS * 86_400_000:
+        return "aged_out"
+    return "lookup_incomplete" if newer >= LOOKUP_DEPTH else None
+
+
+def should_retry(failure: Mapping[str, Any] | None, max_bytes: int, *, served: bool = True) -> bool:
+    """Whether an earlier failure is worth another attempt now.
+
+    ``served``: the message is in the history this sync just read from LINE.
+    """
     if not failure:
         return True
     reason = failure.get("reason")
     if reason == "too_large":
         limit = failure.get("limit")
         return isinstance(limit, int) and max_bytes > limit
+    if reason in OUT_OF_HISTORY:
+        # a lookup that ran out of time (not out of messages) may work next time
+        return served or "deadline" in str(failure.get("message")).lower()
     return reason not in PERMANENT

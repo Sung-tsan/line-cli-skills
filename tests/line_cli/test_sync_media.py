@@ -17,6 +17,7 @@ from .sync_helpers import (
     PDF,
     PNG,
     Seq,
+    aged,
     archive_dir,
     at,
     att,
@@ -24,9 +25,11 @@ from .sync_helpers import (
     count_calls,
     download_error,
     download_rule,
+    downloads,
     messages_rule,
     msg,
     run_sync,
+    sync,
 )
 
 
@@ -300,7 +303,13 @@ def test_login_problem_stops_downloading_without_marking_attachments(
     assert out["failed_files"][0]["kind"] == kind
     assert any("stopped downloading" in w for w in out["warnings"])
     state = store.read_state(archive_dir(archive_root) / "state.json", CHAT)
-    assert state["failed_files"] == {}  # the attachments themselves are fine; retry next time
+    # the attachments themselves are fine: noted as not tried, so the next sync fetches them
+    assert {k: v["reason"] for k, v in state["failed_files"].items()} == {
+        "11": "stopped",
+        "12": "stopped",
+    }
+    assert out["missing_files"]["count"] == 2 and out["missing_files"]["reasons"] == {"stopped": 2}
+    assert any("not saved yet" in w for w in out["warnings"])
 
 
 def test_download_never_overwrites(tmp_path, fake_line, monkeypatch):
@@ -338,3 +347,254 @@ def test_download_json_shape_is_documented_not_trusted(fake_line, archive_root, 
     )
     code, out = run_sync(capsys, CHAT, "--name", "G")
     assert out["new_files"][0]["bytes"] == 4
+
+
+# ------------------------------------------------------------------ catching up on missing files
+
+NEWEST = aged(msg(900, 0, "newest"), 0)
+
+
+def seed(archive_root, *records, failed=None, name="G"):
+    """An archive as some earlier sync (any version) left it: messages, no files."""
+    folder = archive_root / f"{name}__{CHAT}"
+    folder.mkdir(parents=True)
+    store.write_jsonl(folder / "messages.jsonl", records)
+    if failed:
+        store.write_json(
+            folder / "state.json", {**store.new_state(CHAT), "name": name, "failed_files": failed}
+        )
+    return folder
+
+
+def state_reasons(folder):
+    state = store.read_state(folder / "state.json", CHAT)
+    return {k: v["reason"] for k, v in state["failed_files"].items()}
+
+
+def test_no_download_is_recorded_and_caught_up_outside_the_newest_page(
+    fake_line, archive_root, capsys
+):
+    photo = aged(att(11, 0), 2)
+    fake_line.scenario(
+        base_rules(download_rule(11, JPEG), messages_rule(Seq([photo], [NEWEST], [NEWEST])))
+    )
+    code, out = run_sync(capsys, CHAT, "--name", "G", "--no-download")
+    assert code == 0 and downloads(fake_line) == [] and out["failed_files"] == []
+    missing = out["missing_files"]
+    assert (missing["count"], missing["reasons"], missing["lost"]) == (1, {"no_download": 1}, 0)
+    assert missing["oldest"] == sync.iso_utc(photo["created_time"])
+    (warning,) = out["warnings"]
+    assert "1 attachment(s)" in warning and "14 days" in warning and "--no-download" in warning
+    folder = archive_dir(archive_root)
+    assert state_reasons(folder) == {"11": "no_download"}
+    assert "[Image] not downloaded yet" in (folder / "messages.md").read_text(encoding="utf-8")
+
+    code, out = run_sync(capsys, CHAT, "--name", "G")  # 11 is not in the page any more
+    assert [f["message_id"] for f in out["new_files"]] == ["11"]
+    assert out["missing_files"] == {"count": 0, "reasons": {}, "oldest": None, "lost": 0}
+    assert out["warnings"] == [] and state_reasons(folder) == {}
+    assert "[Image](files/" in (folder / "messages.md").read_text(encoding="utf-8")
+
+    run_sync(capsys, CHAT, "--name", "G")
+    assert downloads(fake_line) == ["11"]
+
+
+def test_rows_of_older_versions_without_a_record(fake_line, archive_root, capsys):
+    folder = seed(archive_root, aged(att(10, 0), 40), aged(att(11, 0), 13))
+    fake_line.scenario(base_rules(download_rule(11, JPEG), messages_rule([NEWEST])))
+    code, out = run_sync(capsys, CHAT, "--name", "G")
+    assert code == 0 and downloads(fake_line) == ["11"]
+    assert out["failed_files"] == [] and out["warnings"] == []  # the lost one is only counted
+    assert out["missing_files"] == {"count": 0, "reasons": {}, "oldest": None, "lost": 1}
+    assert state_reasons(folder) == {"10": "aged_out"}
+    assert "[Image] not saved in time" in (folder / "messages.md").read_text(encoding="utf-8")
+
+
+def test_hundreds_of_old_missing_rows_cost_nothing(fake_line, archive_root, capsys):
+    seed(archive_root, *[aged(att(1000 + i, 0), 20 + i) for i in range(300)])
+    fake_line.scenario(base_rules(messages_rule([NEWEST])))
+    for _ in range(2):
+        code, out = run_sync(capsys, CHAT, "--name", "G")
+        assert code == 0 and out["warnings"] == [] and out["failed_files"] == []
+        assert out["missing_files"]["count"] == 0 and out["missing_files"]["lost"] == 300
+    assert downloads(fake_line) == []
+
+
+def test_catch_up_is_bounded_oldest_first_after_the_new_messages(
+    fake_line, archive_root, capsys, monkeypatch
+):
+    monkeypatch.setattr(sync, "CATCH_UP_LIMIT", 2)
+    seed(archive_root, *[aged(att(mid, 0), days) for mid, days in ((23, 3), (21, 9), (22, 6))])
+    window = [aged(att(31, 0), 0)]
+    rules = [download_rule(mid, JPEG) for mid in (21, 22, 23, 31)]
+    fake_line.scenario(base_rules(*rules, messages_rule(window)))
+    code, out = run_sync(capsys, CHAT, "--name", "G")
+    assert downloads(fake_line) == ["31", "21", "22"]
+    assert out["missing_files"]["count"] == 1
+    assert out["missing_files"]["reasons"] == {"queued": 1}
+    assert any("1 attachment(s)" in w for w in out["warnings"])
+    code, out = run_sync(capsys, CHAT, "--name", "G")
+    assert downloads(fake_line)[3:] == ["23"] and out["missing_files"]["count"] == 0
+
+
+def test_catch_up_stops_when_its_time_is_used_up(fake_line, archive_root, capsys, monkeypatch):
+    monkeypatch.setattr(sync, "CATCH_UP_SECONDS", 0)
+    seed(archive_root, aged(att(11, 0), 3))
+    fake_line.scenario(base_rules(download_rule(11, JPEG), messages_rule([NEWEST])))
+    _, out = run_sync(capsys, CHAT, "--name", "G")
+    assert downloads(fake_line) == [] and out["missing_files"]["reasons"] == {"queued": 1}
+
+
+def test_a_login_problem_stops_the_catch_up(fake_line, archive_root, capsys):
+    folder = seed(archive_root, aged(att(11, 0), 5), aged(att(12, 0), 4))
+    gone = download_error(11, "line: no saved LINE session; run line login")
+    fake_line.scenario(base_rules(gone, download_rule(12, JPEG), messages_rule([NEWEST])))
+    _, out = run_sync(capsys, CHAT, "--name", "G")
+    assert downloads(fake_line) == ["11"]
+    assert state_reasons(folder) == {"11": "stopped", "12": "stopped"}
+    assert out["missing_files"]["reasons"] == {"stopped": 2}
+
+    # a login problem with a new message's own attachment: no catch-up at all
+    window = [aged(att(31, 0), 0)]
+    gone = download_error(31, "line: no saved LINE session; run line login")
+    fake_line.scenario(base_rules(gone, download_rule(11, JPEG), messages_rule(window)))
+    _, out = run_sync(capsys, CHAT, "--name", "G")
+    assert downloads(fake_line) == ["31"] and out["missing_files"]["reasons"] == {"stopped": 3}
+
+    # logged in again: all of them are fetched, though the page has moved on
+    rules = [download_rule(mid, JPEG) for mid in (11, 12, 31)]
+    fake_line.scenario(base_rules(*rules, messages_rule([NEWEST])))
+    _, out = run_sync(capsys, CHAT, "--name", "G")
+    assert downloads(fake_line) == ["11", "12", "31"] and state_reasons(folder) == {}
+
+
+def test_a_failure_that_is_not_about_the_file_ends_the_catch_up_and_waits_its_turn(
+    fake_line, archive_root, capsys
+):
+    folder = seed(archive_root, aged(att(11, 0), 5), aged(att(12, 0), 4))
+    offline = download_error(11, "line: dial tcp: i/o timeout")
+    fake_line.scenario(base_rules(offline, download_rule(12, JPEG), messages_rule([NEWEST])))
+    _, out = run_sync(capsys, CHAT, "--name", "G")
+    assert downloads(fake_line) == ["11"]
+    assert out["missing_files"]["reasons"] == {"network": 1, "queued": 1}
+    assert state_reasons(folder) == {"11": "network", "12": "queued"}
+    run_sync(capsys, CHAT, "--name", "G")
+    assert downloads(fake_line) == ["11", "12", "11"]  # the one that failed never blocks the rest
+
+
+def test_catch_up_respects_types_and_limits(fake_line, archive_root, capsys):
+    folder = seed(
+        archive_root,
+        aged(att(11, 0, 2), 5),
+        aged(att(12, 0, 1), 4),
+        aged(att(13, 0, 1), 3),
+        failed={"13": {"reason": "too_large", "limit": 100, "at": "x"}},
+    )
+    rules = [download_rule(11, MP4), download_rule(12, JPEG, pad=500), download_rule(13, JPEG)]
+    fake_line.scenario(base_rules(*rules, messages_rule([NEWEST])))
+    _, out = run_sync(capsys, CHAT, "--name", "G", "--types", "image", "--max-bytes", "100")
+    assert downloads(fake_line) == ["12"] and out["new_files"] == []
+    assert out["failed_files"][0]["reason"] == "too_large"
+    assert state_reasons(folder) == {"11": "type_excluded", "12": "too_large", "13": "too_large"}
+    assert out["missing_files"]["reasons"] == {"type_excluded": 1}
+    assert any("not saved yet" in w for w in out["warnings"])  # only this run left videos out
+
+    _, out = run_sync(capsys, CHAT, "--name", "G", "--types", "image", "--max-bytes", "100")
+    assert downloads(fake_line) == ["12"]  # final for this limit
+
+    _, out = run_sync(capsys, CHAT, "--name", "G", "--no-download")
+    assert downloads(fake_line) == ["12"]
+    assert out["missing_files"]["reasons"] == {"no_download": 1, "too_large": 2}
+
+    _, out = run_sync(capsys, CHAT, "--name", "G")
+    assert sorted(downloads(fake_line)[1:]) == ["11", "12", "13"]
+    assert out["missing_files"]["count"] == 0
+
+
+def test_types_excluded_by_the_config_are_counted_without_a_warning(
+    fake_line, archive_root, capsys
+):
+    cfg = config_path()
+    cfg.parent.mkdir(parents=True)
+    cfg.write_text('[download]\ntypes = ["image"]\n', encoding="utf-8")
+    folder = seed(archive_root, aged(att(11, 0, 2), 5))
+    fake_line.scenario(base_rules(messages_rule([NEWEST, aged(att(31, 0, 2), 1)])))
+    _, out = run_sync(capsys, CHAT, "--name", "G")
+    assert out["missing_files"]["reasons"] == {"type_excluded": 2} and out["warnings"] == []
+    assert state_reasons(folder) == {"11": "type_excluded", "31": "type_excluded"}
+
+
+@pytest.mark.parametrize(
+    ("stderr", "reason"),
+    [
+        (
+            "line: Message was not found in available history of the selected chat (300 messages "
+            "checked); older history may be unavailable.",
+            "message_not_found",
+        ),
+        (
+            "line: Message was not found within the lookup budget (10 pages, 1000 messages "
+            "checked; stopped at count_limit).",
+            "lookup_incomplete",
+        ),
+        ("line: attachment is no longer available from LINE", "expired"),
+    ],
+)
+def test_a_message_line_no_longer_has_is_asked_for_once(
+    fake_line, archive_root, capsys, stderr, reason
+):
+    folder = seed(archive_root, aged(att(11, 0), 14), aged(att(12, 0), 4))
+    fake_line.scenario(
+        base_rules(download_error(11, stderr), download_rule(12, JPEG), messages_rule([NEWEST]))
+    )
+    _, out = run_sync(capsys, CHAT, "--name", "G")
+    assert downloads(fake_line) == ["11", "12"]  # it does not end the catch-up
+    assert out["failed_files"][0]["reason"] == reason and state_reasons(folder) == {"11": reason}
+    _, out = run_sync(capsys, CHAT, "--name", "G")
+    assert downloads(fake_line) == ["11", "12"]
+    assert out["missing_files"] == {"count": 0, "reasons": {}, "oldest": None, "lost": 1}
+    assert out["warnings"] == [] and out["failed_files"] == []
+
+
+def test_a_message_served_again_is_tried_again():
+    gone = {"reason": "message_not_found"}
+    assert media.should_retry(gone, 1) and not media.should_retry(gone, 1, served=False)
+    slow = {"reason": "lookup_incomplete", "message": "History lookup deadline expired after 30s"}
+    assert media.should_retry(slow, 1, served=False)  # the network was slow; it may be there
+
+
+def test_messages_behind_the_lookup_budget_are_not_tried(
+    fake_line, archive_root, capsys, monkeypatch
+):
+    monkeypatch.setattr(media, "LOOKUP_DEPTH", 3)
+    newer = [aged(msg(50 + i, 0), 2) for i in range(2)]
+    folder = seed(archive_root, aged(att(11, 0), 5), aged(att(12, 0), 4), *newer)
+    fake_line.scenario(base_rules(download_rule(12, JPEG), messages_rule([NEWEST])))
+    run_sync(capsys, CHAT, "--name", "G")
+    assert downloads(fake_line) == []  # 12 has three newer messages, 11 has four
+    assert state_reasons(folder) == {"11": "lookup_incomplete", "12": "lookup_incomplete"}
+
+
+def test_a_failed_attachment_that_ages_out_keeps_its_first_reason(fake_line, archive_root, capsys):
+    failed = {"11": {"reason": "processing", "at": "x"}}
+    folder = seed(archive_root, aged(att(11, 0), 30), failed=failed)
+    fake_line.scenario(base_rules(messages_rule([NEWEST])))
+    run_sync(capsys, CHAT, "--name", "G")
+    record = store.read_state(folder / "state.json", CHAT)["failed_files"]["11"]
+    assert (record["reason"], record["was"]) == ("aged_out", "processing")
+    assert downloads(fake_line) == []
+
+
+def test_a_wrong_clock_does_not_give_up_attachments_for_good(fake_line, archive_root, capsys):
+    folder = seed(archive_root, aged(att(11, 0), 3), failed={"11": {"reason": "aged_out"}})
+    fake_line.scenario(base_rules(download_rule(11, JPEG), messages_rule([NEWEST])))
+    run_sync(capsys, CHAT, "--name", "G")
+    assert downloads(fake_line) == ["11"] and state_reasons(folder) == {}
+
+
+def test_nothing_is_asked_for_when_line_serves_no_history(fake_line, archive_root, capsys):
+    """An old chat ID after a login change: "not found" there says nothing about the new ID."""
+    folder = seed(archive_root, aged(att(11, 0), 3))
+    fake_line.scenario(base_rules(download_rule(11, JPEG), messages_rule([])))
+    _, out = run_sync(capsys, CHAT, "--name", "G")
+    assert downloads(fake_line) == [] and state_reasons(folder) == {"11": "queued"}

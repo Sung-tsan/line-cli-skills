@@ -25,6 +25,10 @@ FILES_DIRNAME = "files"
 CONTACTS_NAME = "contacts.json"  # shared name cache, lives in the archive root
 STATE_SCHEMA = 1
 
+# `failed_files` reasons for an attachment nobody has tried to download: set (and corrected) by
+# every sync, never a verdict about the file. Older versions of the skill simply retry them.
+UNTRIED_REASONS = frozenset({"no_download", "type_excluded", "stopped", "queued", "aged_out"})
+
 ARCHIVE_KEYS = ("possibly_unsent_at",)  # keys we add; never present in `line` output
 
 WINDOWS_RESERVED = {
@@ -386,6 +390,11 @@ def note_self_mid(state: dict[str, Any], live_mid: str | None) -> None:
         _add_former_self_mids(state, [stored])
 
 
+def untried(failure: Any) -> bool:
+    """True when the record (or its absence) does not come from a download attempt."""
+    return not isinstance(failure, Mapping) or failure.get("reason") in UNTRIED_REASONS
+
+
 # ---------------------------------------------------------------- merging duplicate folders
 
 
@@ -491,9 +500,10 @@ def merge_chat_dirs(archive_root: Path, chat_id: str) -> tuple[Path | None, list
             else:
                 index[rec["id"]] = len(records)
                 records.append(rec)
-        failed = dict(src_state["failed_files"])
-        failed.update(state["failed_files"])  # the target's record wins per message
-        state["failed_files"] = failed
+        failed = state["failed_files"]  # the target's record wins, unless only the other one tried
+        for message_id, record in src_state["failed_files"].items():
+            if message_id not in failed or (untried(failed[message_id]) and not untried(record)):
+                failed[message_id] = record
         known_gaps = {g.get("before_id") for g in state["gaps"] if isinstance(g, dict)}
         state["gaps"] += [
             g

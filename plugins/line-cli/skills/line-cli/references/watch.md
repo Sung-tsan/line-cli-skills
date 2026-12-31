@@ -101,7 +101,10 @@ How it works:
    and for every archived chat at start and on `resync_required`, with a 2 s pause between
    chats. So in steady state plain text costs the session lock nothing (see "Sends and the
    session lock"). A failed sync is tried again after 30 s, five times at most;
-   the messages themselves are already safe in `messages.jsonl`.
+   the messages themselves are already safe in `messages.jsonl`. Every full sync also catches up on
+   attachments of that chat that have no file yet (archive.md, "Attachments without a file"); a missing
+   file never causes a sync by itself. With `--no-download` nothing is fetched: those attachments are
+   lost after about 14 days unless a sync with downloads runs before.
 3. At start it syncs the archived chats too (`--no-initial-sync` skips that), which catches up
    whatever arrived while nothing was watching. `line watch` itself resumes from its saved
    checkpoint, so events that happened while `watch.py` was off are normally replayed as well; the
@@ -237,7 +240,7 @@ schtasks /Create /TN "LINE sync" /SC MINUTE /MO 15 /RL LIMITED /TR "\"C:\path\to
 
 Remove it with `schtasks /Delete /TN "LINE sync" /F`. This does not stop a `line watch` and does
 not conflict with it (`sync` only reads). It produces no output anywhere: add `--no-download` only
-if attachments are not wanted. A permanent `watch.py` is better for busy chats and for VIP
+if attachments are not wanted (LINE keeps them for only about 14 days). A permanent `watch.py` is better for busy chats and for VIP
 notifications; do not run both on the same chat at the same moment.
 
 ## Gaps and how to avoid them

@@ -5,6 +5,32 @@ All notable changes to this project are documented here. Format based on
 
 ## [Unreleased]
 
+## [0.4.0+sung.2] - 2027-01-01
+
+### Fixed
+- Attachments that a sync left out were lost without a trace. After `--no-download`, a `--types` filter
+  or a sync stopped by a login or storage error, a later sync looked only at the pages it had just read,
+  and LINE serves a message (and its file) for only about 14 days. Now an ordinary sync also downloads
+  attachments that are archived without a file, including those archived by older versions, while they
+  are at most 15 days old: after the new messages' own, the oldest first, at most 20 attempts and 60
+  seconds per chat and 100 attempts and 300 seconds per run (`--all`, one round of `watch.py`). Tested
+  against a fake `line` only.
+- Merging two folders of one chat no longer lets a "not tried" note replace the result of a real
+  download attempt.
+
+### Added
+- Every attachment without a file has a record in `failed_files` of `state.json`. New reasons:
+  `no_download`, `type_excluded`, `stopped`, `queued`, and `aged_out` for one that was never saved and
+  is now too old. Older versions of the skill can read them and simply try again. `messages.md` says
+  "not downloaded yet (...)" or "not saved in time (...)" instead of "not downloaded".
+- `missing_files` in the sync summary (`count`, `reasons`, `oldest`, `lost`), and a warning when a run
+  leaves attachments behind that will be lost. Attachments that are already lost are only counted.
+
+### Changed
+- `new_files` can contain attachments of older messages, also when `new_messages` is 0.
+- `message_not_found` and `lookup_incomplete` are final for a message outside the pages just read.
+- SKILL.md tells the agent not to use `--no-download` just to save time.
+
 ## [0.4.0+sung.1] - 2026-12-31
 
 First release of the `Sung-tsan` fork, on top of upstream 0.4.0.

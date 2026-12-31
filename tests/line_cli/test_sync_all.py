@@ -13,7 +13,11 @@ from .sync_helpers import (
     ALICE,
     CHAT,
     ME,
+    aged,
+    att,
     base_rules,
+    download_rule,
+    downloads,
     messages_rule,
     msg,
     run_sync,
@@ -246,6 +250,41 @@ def test_merge_old_and_new_layout_duplicates(tmp_path):
     again, warnings = store.merge_chat_dirs(tmp_path, GID)  # idempotent
     assert again == new and warnings == []
     assert len(store.read_jsonl(new / "messages.jsonl")[0]) == 3
+
+
+def test_merge_prefers_what_happened_over_not_tried(tmp_path):
+    new, old = tmp_path / f"Family__{GID}", tmp_path / f"{GID}__Family"
+    ours = {"1": "no_download", "2": "expired", "3": "queued"}
+    theirs = {"1": "expired", "2": "no_download", "4": "stopped"}
+    for folder, reasons in ((new, ours), (old, theirs)):
+        failed = {k: {"reason": v} for k, v in reasons.items()}
+        _seed(folder, [_rec(i) for i in "1234"], state={"failed_files": failed})
+    store.merge_chat_dirs(tmp_path, GID)
+    merged = store.read_state(new / "state.json", GID)["failed_files"]
+    assert {k: v["reason"] for k, v in merged.items()} == {
+        "1": "expired",
+        "2": "expired",
+        "3": "queued",
+        "4": "stopped",
+    }
+
+
+def test_all_bounds_the_catch_up_over_all_chats(fake_line, archive_root, capsys, monkeypatch):
+    monkeypatch.setattr(sync, "CATCH_UP_TOTAL", 3)
+    rules = []
+    for n, chat in enumerate((CHAT, OTHER)):
+        mids = [100 * n + i for i in (1, 2)]
+        _seed(archive_root / f"N{n}__{chat}", [aged(att(m, 0), 9 - m % 10) for m in mids])
+        rules += [download_rule(m, chat=chat) for m in mids]
+        rules.append(messages_rule([aged(msg(900 + n, 0), 0)], chat=chat))
+    fake_line.scenario(base_rules(chats_listing(CHAT, OTHER), *rules))
+    code, out = run_sync(capsys, "--all")
+    assert code == 0 and downloads(fake_line) == ["1", "2", "101"]
+    assert [c["missing_files"]["count"] for c in out["chats"]] == [0, 1]
+    assert out["chats"][0]["warnings"] == [] and len(out["chats"][1]["warnings"]) == 1
+    code, out = run_sync(capsys, "--all")
+    assert downloads(fake_line)[3:] == ["102"]
+    assert [c["missing_files"]["count"] for c in out["chats"]] == [0, 0]
 
 
 def test_merge_bare_into_new_keeps_conflicting_files_and_unsent_marks(tmp_path):

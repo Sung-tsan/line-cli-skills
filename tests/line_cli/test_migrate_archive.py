@@ -13,10 +13,13 @@ from linecore.config import config_path
 from .helpers import IS_WINDOWS, load_script, resp, rule
 from .sync_helpers import (
     ALICE,
+    aged,
     at,
     att,
     base_rules,
     download_error,
+    download_rule,
+    downloads,
     messages_rule,
     msg,
     page,
@@ -116,6 +119,23 @@ HISTORY = [msg(1, 0, "one"), msg(2, 1, "two"), msg(3, 2, "three", OLD_ME)]
 
 
 # ---------------------------------------------------------------- proven
+
+
+def test_missing_files_are_fetched_under_the_new_id(fake_line, root, capsys):
+    photo, newest = aged(att(5, 0), 3), aged(msg(6, 0, "newest"), 0)
+    pending = {"5": {"reason": "no_download", "at": "x"}}
+    make_folder(root, records=[*HISTORY, photo, newest], failed_files=pending)
+    window = served(newest)
+    fake_line.scenario(line_rules(download_rule(5, chat=NEW), window=window))
+    plan = run(capsys)[1]["plan"]
+    assert apply(capsys, plan)[0] == 0
+    folder = root / f"Family__{NEW}"
+    assert state_of(folder)["failed_files"] == pending and downloads(fake_line) == []
+
+    fake_line.scenario(base_rules(*line_rules(download_rule(5, chat=NEW), window=window)))
+    _, out = run_sync(capsys, NEW)
+    assert [f["message_id"] for f in out["new_files"]] == ["5"]
+    assert state_of(folder)["failed_files"] == {}
 
 
 def test_proven_folder_is_planned_then_applied(fake_line, root, capsys):

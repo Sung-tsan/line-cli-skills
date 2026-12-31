@@ -19,9 +19,13 @@ from .sync_helpers import (
     BOB,
     CHAT,
     ME,
+    aged,
     archive_dir,
     at,
+    att,
     base_rules,
+    download_rule,
+    downloads,
     messages_rule,
     msg,
     read_jsonl,
@@ -1192,3 +1196,43 @@ def test_main_reports_settings_it_could_not_use(fake_line, archive_root, capsys)
         streams = capsys.readouterr()
         (warning,) = json.loads(streams.out)["warnings"]
         assert needle in warning and needle in streams.err
+
+
+def test_missing_files_survive_rendering_and_never_cause_a_resync(archive_root, fake_line):
+    folder = named_chat(archive_root)
+    store.write_jsonl(folder / "messages.jsonl", [aged(att(11, 0), 3), aged(att(12, 0), 40)])
+    fake_line.scenario(base_rules(download_rule(11), messages_rule([aged(msg(90, 0), 0)])))
+    config, _ = load_config_safe()
+
+    def loop_with(download):
+        options = watch.Options(types=config.download_types, max_bytes=10**6, download=download)
+        syncer = watch.Syncer(config=config, options=options)
+        return make_loop(
+            archive_root,
+            syncer=syncer,
+            archive_all=False,
+            initial_sync=True,
+            settle=0.0,
+            download_types=config.download_types if download else (),
+        )
+
+    def reasons():
+        failed = store.read_state(folder / "state.json", CHAT)["failed_files"]
+        return {k: v["reason"] for k, v in failed.items()}
+
+    loop = loop_with(download=False)
+    loop.flush()
+    assert reasons() == {"11": "no_download", "12": "aged_out"} and downloads(fake_line) == []
+    loop.handle_event(event(aged(msg(91, 0, "plain"), 0)))
+    loop.flush()
+    assert loop.stats.local_renders == 1 and loop.stats.chats_synced == 1
+    assert reasons() == {"11": "no_download", "12": "aged_out"}
+    assert "[Image] not downloaded yet" in (folder / "messages.md").read_text(encoding="utf-8")
+    assert not loop.pending() and not loop.flush_due()
+
+    loop = loop_with(download=True)  # its first full sync catches up
+    for _ in range(3):
+        loop.flush()
+        loop.test_clock.sleep(5)
+    assert downloads(fake_line) == ["11"] and reasons() == {"12": "aged_out"}
+    assert loop.stats.chats_synced == 1 and not loop.pending() and not loop.flush_due()

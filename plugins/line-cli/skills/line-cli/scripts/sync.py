@@ -6,6 +6,10 @@ Usage
               [--max-pages N] [--backfill]
   sync.py --all [same options]
 
+An attachment that is archived without its file (an earlier --no-download, a failure, an older
+version of this skill) is downloaded by a later ordinary sync while LINE still has it (about 14
+days), a limited number per run. "missing_files" in the summary counts what is still missing.
+
 History is read in pages of 100 (`line messages --page --json`, newest first). A sync pages back
 until it reaches the newest archived message, so missed messages are filled in; it stops after
 --max-pages pages (default 10). A first sync reads one page unless --backfill is given, which keeps
@@ -26,6 +30,9 @@ from __future__ import annotations
 
 import argparse
 import sys
+import time
+from bisect import bisect_right
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, tzinfo
 from pathlib import Path
@@ -43,6 +50,13 @@ from linecore.render import render_markdown  # noqa: E402
 EXIT_OK, EXIT_FAIL, EXIT_USAGE, EXIT_DECIDE, EXIT_NOT_FOUND = 0, 1, 2, 3, 4
 FETCH_LIMIT = 100  # upstream returns at most this many messages per history page
 DEFAULT_MAX_PAGES = 10  # pages one sync reads at most (1000 messages)
+
+# Catching up on attachments that are archived without a file and are not in the pages just read.
+# No new download starts once a limit is reached; what is left waits for the next sync.
+CATCH_UP_LIMIT = 20  # attempts per chat ...
+CATCH_UP_SECONDS = 60.0  # ... and time per chat
+CATCH_UP_TOTAL = 100  # the same for all chats of one run (--all, watch.py)
+CATCH_UP_TOTAL_SECONDS = 300.0
 
 # Failures that say nothing about one attachment: stop trying the rest of this chat.
 SYSTEMIC = {
@@ -98,6 +112,8 @@ class Syncer:
     self_error: str | None = None  # why the last `whoami` gave no answer
     _active_names: dict[str, str] | None = None
     _notes: list[str] = field(default_factory=list)
+    _caught_up: int = 0  # catch-up attempts and seconds used by this run so far
+    _catch_up_spent: float = 0.0
 
     # ------------------------------------------------------------ helpers
 
@@ -213,6 +229,38 @@ class Syncer:
                 self._cache[mid] = {"name": name, "ts": now_ms, "source": "messages-text"}
                 gained = True
         return gained
+
+    def _catch_up(
+        self,
+        waiting: list[dict[str, Any]],
+        failures: dict[str, dict[str, Any]],
+        attempt: Callable[[dict[str, Any]], str | None],
+        max_bytes: int,
+    ) -> None:
+        """Download archived attachments that have no file: the first to expire (oldest) first.
+
+        One that failed before goes behind all that were never tried, the longest untried first, so
+        it cannot block the others. A failure that is not about the attachment (network, busy,
+        login, unexplained) ends the catch-up: the next attempt would fail as well.
+        """
+
+        def order(rec: dict[str, Any]) -> tuple[str, int]:
+            failure = failures.get(rec["id"])
+            tried_at = "" if store.untried(failure) else str(failure.get("at") or "0")
+            return tried_at, _time(rec)
+
+        began = time.monotonic()
+        seconds = min(CATCH_UP_SECONDS, CATCH_UP_TOTAL_SECONDS - self._catch_up_spent)
+        for rec in sorted(waiting, key=order)[:CATCH_UP_LIMIT]:
+            if self._caught_up >= CATCH_UP_TOTAL or time.monotonic() - began >= seconds:
+                break
+            self._caught_up += 1
+            reason = attempt(rec)
+            if reason not in (None, "processing") and media.should_retry(
+                failures.get(rec["id"]), max_bytes, served=False
+            ):
+                break
+        self._catch_up_spent += time.monotonic() - began
 
     # ------------------------------------------------------------ one chat
 
@@ -340,20 +388,19 @@ class Syncer:
         stored = media.index_files(files_dir)
         new_files: list[dict[str, Any]] = []
         failed_files: list[dict[str, Any]] = []
-        failures: dict[str, dict[str, Any]] = state["failed_files"]
+        known_ids = {r["id"] for r in records}
+        failures: dict[str, dict[str, Any]] = {
+            k: v for k, v in state["failed_files"].items() if k in known_ids and isinstance(v, dict)
+        }
+        state["failed_files"] = failures
+        served = {r["id"] for r in fetched if media.kind_of(r)}
+        attempted: set[str] = set()
         stopped = False
-        for rec in fetched:
-            kind = media.kind_of(rec)
-            if not kind:
-                continue
-            sid = store.safe_id(rec["id"])
-            if sid in stored:
-                failures.pop(rec["id"], None)
-                continue
-            if stopped or not opts.download or kind not in opts.types:
-                continue
-            if not media.should_retry(failures.get(rec["id"]), opts.max_bytes):
-                continue
+
+        def attempt(rec: dict[str, Any]) -> str | None:
+            """Download one attachment and note the outcome; returns the reason of a failure."""
+            nonlocal stopped
+            sid, kind = store.safe_id(rec["id"]), media.kind_of(rec)
             result = media.download_attachment(
                 chat_id,
                 rec,
@@ -365,7 +412,6 @@ class Syncer:
             )
             if result.ok and result.path:
                 stored[sid] = result.path.name
-                failures.pop(rec["id"], None)
                 new_files.append(
                     {
                         "message_id": rec["id"],
@@ -375,7 +421,7 @@ class Syncer:
                         "bytes": result.size,
                     }
                 )
-                continue
+                return None
             failed_files.append(
                 {
                     "message_id": rec["id"],
@@ -391,9 +437,87 @@ class Syncer:
                     f"stopped downloading attachments ({result.kind}): {result.message}"
                 )
             else:
+                attempted.add(rec["id"])
                 failures[rec["id"]] = media.failure_record(rec, result, now_iso)
-        known_ids = {r["id"] for r in records}
-        state["failed_files"] = {k: v for k, v in failures.items() if k in known_ids}
+            return result.reason
+
+        def wanted(rec: dict[str, Any]) -> bool:
+            """No file yet, of a type to download, and not known to be impossible."""
+            return (
+                opts.download
+                and not stopped
+                and media.kind_of(rec) in opts.types
+                and store.safe_id(rec["id"]) not in stored
+                and media.should_retry(
+                    failures.get(rec["id"]), opts.max_bytes, served=rec["id"] in served
+                )
+            )
+
+        times = sorted(_time(r) for r in records if not r.get("possibly_unsent_at"))
+
+        def out_of_reach(rec: dict[str, Any]) -> str | None:
+            if rec["id"] in served:
+                return None
+            newer = len(times) - bisect_right(times, _time(rec))
+            return media.out_of_reach(_time(rec), now_ms, newer)
+
+        for rec in fetched:
+            if wanted(rec):
+                attempt(rec)
+        # Without any served message nothing older can be found either; and under a chat ID that a
+        # login change replaced, "not found" would wrongly be final for the new ID.
+        waiting = [
+            r
+            for r in records
+            if fetched and r["id"] not in served and wanted(r) and not out_of_reach(r)
+        ]
+        self._catch_up(waiting, failures, attempt, opts.max_bytes)
+
+        # --- every attachment without a file gets a record that says why
+        missing: dict[str, Any] = {"count": 0, "reasons": {}, "oldest": None, "lost": 0}
+        left_behind = 0  # not even tried in this run, though the user's settings want them
+        for rec in sorted(records, key=_time):
+            kind = media.kind_of(rec)
+            if not kind:
+                continue
+            mid = rec["id"]
+            if store.safe_id(mid) in stored:
+                failures.pop(mid, None)
+                continue
+            failure = failures.get(mid) or {}
+            reason = failure.get("reason") or "error"
+            pending = media.should_retry(failure, opts.max_bytes, served=mid in served)
+            if pending and mid not in attempted:
+                gone = out_of_reach(rec)
+                if gone:
+                    why = gone
+                elif kind not in opts.types:
+                    why = "type_excluded"
+                elif not opts.download:
+                    why = "no_download"
+                else:
+                    why = "stopped" if stopped else "queued"
+                # what a real attempt said stays, unless this run knows better
+                outdated = gone or not failure or store.untried(failure)
+                if outdated or (mid in served and reason in media.OUT_OF_HISTORY):
+                    if reason != why:
+                        failures[mid] = media.untried_record(rec, why, now_iso, failure)
+                    reason = why
+                pending = not gone
+                left_behind += pending and kind in cfg.download_types
+            if pending:
+                missing["count"] += 1
+                missing["reasons"][reason] = missing["reasons"].get(reason, 0) + 1
+                if missing["oldest"] is None and _time(rec):
+                    missing["oldest"] = iso_utc(_time(rec))
+            elif reason in media.LOST:
+                missing["lost"] += 1
+        if left_behind:
+            warnings.append(
+                f"{left_behind} attachment(s) of this chat are not saved yet, the oldest from "
+                f"{missing['oldest']} (see missing_files). LINE keeps them for only about 14 days, "
+                "then they are lost: sync this chat again without --no-download or --types"
+            )
 
         # --- state, names cache, messages.md
         newest = max(records, key=_time, default=None)
@@ -484,6 +608,7 @@ class Syncer:
             pages=page.pages,
             new_files=new_files,
             failed_files=failed_files,
+            missing_files=missing,
             possibly_unsent=unsent,
             gap_possible=merged.gap_possible,
             gap=gap,
@@ -545,6 +670,7 @@ def summary_for(
     pages: int = 0,
     new_files: list[dict[str, Any]] | None = None,
     failed_files: list[dict[str, Any]] | None = None,
+    missing_files: dict[str, Any] | None = None,
     possibly_unsent: list[dict[str, Any]] | None = None,
     gap_possible: bool = False,
     gap: dict[str, Any] | None = None,
@@ -563,6 +689,7 @@ def summary_for(
         "pages": pages,
         "new_files": new_files or [],
         "failed_files": failed_files or [],
+        "missing_files": missing_files or {"count": 0, "reasons": {}, "oldest": None, "lost": 0},
         "possibly_unsent": possibly_unsent or [],
         "gap_possible": gap_possible,
         "gap": gap,

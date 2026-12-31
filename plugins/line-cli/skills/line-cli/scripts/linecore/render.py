@@ -36,6 +36,13 @@ FAILURE_TEXT = {
     "expired": "expired (no longer available on LINE)",
     "external": "external link, cannot be downloaded",
     "processing": "still processing on LINE, will retry on the next sync",
+    "no_download": "not downloaded yet (text-only sync)",
+    "type_excluded": "not downloaded (this type is switched off)",
+    "stopped": "not downloaded yet (an error stopped the downloads)",
+    "queued": "not downloaded yet (waiting for a later sync)",
+    "aged_out": "not saved in time (LINE keeps attachments for only about 14 days)",
+    "message_not_found": "not saved, the message is no longer in LINE's history",
+    "lookup_incomplete": "not saved, too far back in LINE's history to be found",
 }
 
 

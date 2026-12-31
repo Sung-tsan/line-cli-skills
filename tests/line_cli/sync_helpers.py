@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import json
+import time
 from pathlib import Path
 
 from .helpers import GID, WHOAMI_OK, load_script, resp, rule
@@ -56,6 +57,16 @@ def att(mid, minutes, content_type=1, sender=ALICE, file_name=None):
     if file_name is not None:
         item["file_name"] = file_name
     return item
+
+
+def aged(record, days):
+    """The same message, sent `days` ago by the real clock (sync compares ages with it)."""
+    return {**record, "created_time": int((time.time() - days * 86_400) * 1000)}
+
+
+def downloads(fake_line):
+    """Message IDs `line download` was asked for, in order."""
+    return [a[3] for a in fake_line.argv_calls() if a[:1] == ["download"]]
 
 
 def page_args(chat=CHAT, cursor=None):
