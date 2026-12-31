@@ -15,9 +15,19 @@ Keep the `##` section structure identical across languages. CI (`docs-sync` job 
 
 ## Conventions
 
-- Git author email: `27921307+timliudev@users.noreply.github.com`.
+- Git author email: upstream commits use `27921307+timliudev@users.noreply.github.com`. Commits
+  made in the `Sung-tsan` fork use the fork owner's own GitHub noreply address instead (never the
+  upstream author's). `author` in `plugin.json` stays the upstream author.
 - SKILL.md and references are English. Python is stdlib-only, 3.11+.
 - Never commit private chat data, archives, `*.digest/` output or secrets.
+
+## Fork notes
+
+- `origin` is `Sung-tsan/line-cli-skills`, a fork of `timliudev/line-cli-skills`.
+- Pushing to `upstream` is disabled in the local clone; keep it that way.
+- Work happens on branches.
+- Run tests with `LINE_CLI_READ_ONLY=1` set, so a real `line` refuses writes even if a test ever
+  reached it: `LINE_CLI_READ_ONLY=1 python -m pytest -q`.
 
 ## Definition of done
 

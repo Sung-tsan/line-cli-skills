@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
+from . import line_guard
 from .helpers import FakeLine
 
 ENV_TO_CLEAR = (
@@ -34,6 +37,25 @@ def isolated_env(tmp_path, monkeypatch):
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "xdg-data"))
     monkeypatch.setenv("PATH", str(tmp_path / "bin"))
     return tmp_path
+
+
+@pytest.fixture(autouse=True)
+def no_real_line(isolated_env, monkeypatch):
+    """Never resolve a `line` outside tmp, even at an absolute known install path."""
+    from linecore import runner
+
+    monkeypatch.setattr(runner, "find_line", line_guard.guarded(runner.find_line, isolated_env))
+    # Spawned scripts: Python imports `sitecustomize` from PYTHONPATH at startup.
+    site = isolated_env / "guard-site"
+    site.mkdir()
+    (site / "sitecustomize.py").write_text(
+        "import sys\n"
+        f"sys.path.append({str(Path(__file__).parent)!r})\n"
+        "import line_guard\n"
+        f"line_guard.install({str(isolated_env)!r})\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("PYTHONPATH", str(site))
 
 
 @pytest.fixture(autouse=True)

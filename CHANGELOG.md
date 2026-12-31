@@ -5,6 +5,15 @@ All notable changes to this project are documented here. Format based on
 
 ## [Unreleased]
 
+### Fixed
+- Tests can no longer run a `line` installed on the developer's machine: discovery is limited to
+  each test's temporary directory, in-process and in spawned scripts (absolute known install paths
+  such as `/opt/homebrew/bin/line` were still found).
+
+### Changed
+- Fork housekeeping: CONTRIBUTING gives the commit-author rule for the `Sung-tsan` fork and adds
+  "Fork notes".
+
 ## [0.4.0] - 2026-12-21
 
 Targets line-cli v0.9.0 (was v0.5.0). The installer scripts are byte-identical from v0.4.0 to
