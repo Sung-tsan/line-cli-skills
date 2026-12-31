@@ -314,6 +314,17 @@ def run_cli(*args, stdin=None):
     return proc.returncode, (json.loads(proc.stdout) if proc.stdout.strip() else None), proc.stderr
 
 
+def sends(fake_line):
+    return [c for c in fake_line.calls() if c["args"][0] == "send"]
+
+
+def approved_send(*line_args, stdin=None, opts=()):
+    """The dry run, then the same command with its plan (details: test_sendplan.py)."""
+    code, out, _ = run_cli("run", *opts, "--", *line_args, stdin=stdin)
+    assert code == 3
+    return run_cli("run", *opts, "--yes", "--plan", out["plan"], "--", *line_args, stdin=stdin)
+
+
 def test_cli_help_works():
     proc = subprocess.run(
         [sys.executable, str(SCRIPTS / "lineq.py"), "--help"], capture_output=True, text=True
@@ -373,7 +384,7 @@ def test_cli_run_mutation_needs_yes_and_never_reaches_line(fake_line):
     fake_line.scenario([rule(prefix=["send"], stdout={"id": "m1"})])
     code, out, _ = run_cli("run", "--stdin", "--", "send", UID, "--stdin", "--json", stdin="hi")
     assert code == 3 and out["error"]["kind"] == "confirmation_required"
-    assert fake_line.calls() == []
+    assert sends(fake_line) == []
 
 
 def test_cli_run_mutation_with_yes_forwards_stdin_once(fake_line):
@@ -388,19 +399,18 @@ def test_cli_run_mutation_with_yes_forwards_stdin_once(fake_line):
             )
         ]
     )
-    code, out, _ = run_cli(
-        "run", "--yes", "--stdin", "--", "send", UID, "--stdin", "--json", stdin="哈囉 hello"
+    code, out, _ = approved_send(
+        "send", UID, "--stdin", "--json", stdin="哈囉 hello", opts=["--stdin"]
     )
     assert code == 1 and out["error"]["kind"] == "busy" and out["error"]["retryable"] is False
-    assert len(fake_line.calls()) == 1
-    assert fake_line.calls()[0]["stdin"] == "哈囉 hello"
+    assert [c["stdin"] for c in sends(fake_line)] == ["哈囉 hello"]
 
 
 def test_cli_run_forwards_stdin_when_only_line_args_have_it(fake_line):
     fake_line.scenario([rule(prefix=["send"], stdout={"id": "m1"})])
-    code, out, _ = run_cli("run", "--yes", "--", "send", UID, "--stdin", "--json", stdin="hello")
+    code, out, _ = approved_send("send", UID, "--stdin", "--json", stdin="hello")
     assert code == 0 and out["ok"]
-    assert fake_line.calls()[0]["stdin"] == "hello"
+    assert [c["stdin"] for c in sends(fake_line)] == ["hello"]
 
 
 def test_cli_run_does_not_read_stdin_without_the_flag(fake_line):
@@ -457,17 +467,17 @@ def test_cli_rejects_bad_numbers(flag):
 
 def test_cli_run_send_requires_e2ee_by_default(fake_line):
     fake_line.scenario([rule(prefix=["send"], stdout={"id": "m1"})])
-    code, _, _ = run_cli("run", "--yes", "--", "send", UID, "--stdin", "--json", stdin="hi")
+    code, _, _ = approved_send("send", UID, "--stdin", "--json", stdin="hi")
     assert code == 0
-    assert fake_line.argv_calls()[0] == ["send", UID, "--stdin", "--json", "--require-e2ee"]
+    assert sends(fake_line)[0]["args"] == ["send", UID, "--stdin", "--json", "--require-e2ee"]
 
 
 def test_cli_run_allow_non_e2ee_drops_the_guard(fake_line):
     fake_line.scenario([rule(prefix=["send"], stdout={"id": "m1"})])
-    code, _, _ = run_cli(
-        "run", "--yes", "--allow-non-e2ee", "--", "send", UID, "--stdin", "--json", stdin="hi"
+    code, _, _ = approved_send(
+        "send", UID, "--stdin", "--json", stdin="hi", opts=["--allow-non-e2ee"]
     )
-    assert code == 0 and fake_line.argv_calls()[0] == ["send", UID, "--stdin", "--json"]
+    assert code == 0 and sends(fake_line)[0]["args"] == ["send", UID, "--stdin", "--json"]
 
 
 def test_e2ee_policy_leaves_other_commands_and_explicit_flags_alone():
@@ -484,9 +494,11 @@ def test_cli_run_reports_encryption_required(fake_line):
         "(LINE can read the message)."
     )
     fake_line.scenario([rule(prefix=["send"], exit=1, stderr=stderr)])
-    code, out, _ = run_cli("run", "--yes", "--", "send", UID, "--text", "hi", "--json")
+    code, out, _ = approved_send("send", UID, "--text", "hi", "--json")
     assert code == 1 and out["error"]["kind"] == "encryption_required"
     assert "LINE could read" in out["error"]["hint"]
+    assert "new dry run" in out["error"]["hint"] and "--allow-non-e2ee" in out["error"]["hint"]
+    assert out["may_have_been_delivered"] is False
 
 
 @pytest.mark.parametrize(
@@ -498,7 +510,6 @@ def test_cli_run_reports_encryption_required(fake_line):
         ["contacts", "block", UID],
         ["contacts", "unblock", UID],
         ["logout"],
-        ["--read-only", "send", UID, "--stdin"],
     ],
 )
 def test_cli_run_new_write_commands_need_yes(fake_line, line_args):

@@ -41,7 +41,8 @@ Python 3.11 or newer is required;
 if only an older Python exists, tell the user and offer to help install a newer one.
 
 Shared exit codes: `0` ok, `1` failed, `2` usage error, `3` needs the user (a confirmation, a
-choice, an incomplete name lookup, or a manual step), `4` (`lineq.py resolve` and `sync.py` only)
+choice, an incomplete name lookup, or a manual step; for `send` also a plan that does not match or
+was already used), `4` (`lineq.py resolve` and `sync.py` only)
 no chat matched.
 
 ## First-run flow
@@ -200,33 +201,56 @@ for real. Never use `line read` just to "clear" unread counts; list unread chats
 2. Show the user a short summary and wait for an explicit yes in this conversation:
    chat name and ID, the exact text (or message excerpt and ID, or file name and size), and the action.
    A vague "ok maybe" is not a yes. If anything changes, ask again.
-3. Run it once, with `--yes` (lineq refuses state-changing commands without it, exit 3):
-   - Text (always via stdin, so quotes and newlines survive):
+   For `send` the preview of the dry run in step 3 is that summary.
+3. Run it once, with `--yes` (lineq refuses state-changing commands without it, exit 3). **`send`
+   takes two runs of the same command**, a dry run and then the send:
+   - **Dry run** (never sends). Write the text to a UTF-8 file outside any repo and pass it on
+     stdin, so quotes and newlines survive and both runs read the same bytes:
      ```
-     python "<SKILL_DIR>/scripts/lineq.py" run --yes -- send CHAT_ID --stdin --json <<'EOF'
-     message text here
-     EOF
+     python "<SKILL_DIR>/scripts/lineq.py" run -- send CHAT_ID --stdin --json < TEXT.txt
      ```
-     lineq forwards stdin automatically when the `line` arguments contain `--stdin`. stdin is not trimmed, so a trailing newline is part of the message. Add `--reply-to MESSAGE_ID`
-     to reply.
+     It exits `3` with `preview` and `plan`. stdin is not trimmed: a final newline (heredocs and most
+     editors add one) is part of the message and the preview marks it. `CHAT_ID` must be the full
+     ID; `--text "..."` works for short single-line text.
+   - **Show the user `preview.display` unchanged**, and explain any `warnings`. It has the chat's
+     name, type and ID, the exact text with hidden characters spelled out, the quoted reply target,
+     who is mentioned, and a file's real path, size and SHA-256. `NAME NOT VERIFIED` means LINE did
+     not confirm who this is ("from local archive" is the last name your archive saw): point it out.
+     Wait for an explicit yes to exactly this preview.
+   - **Send**: the same command with `run --yes --plan PLAN`, PLAN being that dry run's `plan`:
+     ```
+     python "<SKILL_DIR>/scripts/lineq.py" run --yes --plan PLAN -- send CHAT_ID --stdin --json < TEXT.txt
+     ```
+     `--yes` without `--plan` is refused (exit `2`). `plan_mismatch` (exit `3`): something changed
+     since the dry run, nothing was sent; start over with a new dry run and a new yes.
+   - **A plan works for one attempt**, also when that attempt failed. `plan_used` (exit `3`):
+     nothing was sent this time, but the earlier attempt may have been delivered, so check the chat
+     first. Sending the same text again on purpose needs a new dry run and a new yes.
+   - `chat_name_unavailable` (exit `1`, no plan): the name lookup failed for the moment and the
+     archive has no name either. Run the dry run again shortly. Never compute a plan yourself or
+     call `line send` directly to get past any of this.
+   - Add `--reply-to MESSAGE_ID` to reply.
    - **End-to-end encryption is required by default.** lineq adds `--require-e2ee` to every
      `send`. Without it, line (since v0.5.0) silently falls back to HTTPS/TLS when LINE reports that a chat
      has no end-to-end encryption (Letter Sealing), and LINE can then read the message. If the send
      fails with `encryption_required`, nothing was sent: tell the user that this chat has no
      end-to-end encryption and that LINE could read the message. Only after an explicit yes to
-     exactly that, run it once more with `run --yes --allow-non-e2ee -- send ...`. Never add
-     `--allow-non-e2ee` on your own.
-   - File: `run --yes -- send CHAT_ID --file PATH --json` (generic file, up to 20 MiB). File
-     encryption support is checked separately from text, so a chat can take encrypted text but
-     fail a file with `encryption_required`.
-   - Picture: send it with `--file` by default. Use `run --yes -- send CHAT_ID --image PATH --json`
-     only when the user wants it shown inline in the chat. Before approval, say that `line`
-     re-encodes it (JPEG, at most about 1280x1280 in area, metadata removed), so what arrives is not
-     the original file. `--image` cannot be combined with text, a file, a reply or mentions. It
-     works in end-to-end encrypted chats since line v0.9.2; this skill has not tried it live. If it
-     fails with `encryption_required` saying LINE expects an encrypted image, `--allow-non-e2ee`
-     does not help: offer to send it with `--file`, after a new approval. A failed send is never
-     retried; check the history first.
+     exactly that, start over with `run --allow-non-e2ee -- send ...`: a new dry run, preview and
+     plan, a yes to that preview, then `run --yes --plan PLAN --allow-non-e2ee -- send ...`. Never
+     add `--allow-non-e2ee` on your own.
+   - File: `send CHAT_ID --file PATH --json`, the same two runs (generic file, up to 20 MiB). The
+     file must pass the same check as for a broadcast (`attachment_blocked`, exit `2`: never copy or
+     rename it to get around that), and what is sent is a private copy of the bytes behind the
+     SHA-256. File encryption support is checked separately from text, so a chat can take encrypted
+     text but fail a file with `encryption_required`.
+   - Picture: send it with `--file` by default. Use `send CHAT_ID --image PATH --json` (two runs)
+     only when the user wants it shown inline in the chat. `line` re-encodes it (JPEG, at most about
+     1280x1280 in area, metadata removed), so what arrives is not the original file and the SHA-256
+     covers the source file only; the preview says so. `--image` cannot be combined with text, a
+     file, a reply or mentions. It works in end-to-end encrypted chats since line v0.9.2; this skill
+     has not tried it live. If it fails with `encryption_required` saying LINE expects an encrypted
+     image, `--allow-non-e2ee` does not help: offer to send it with `--file`, after a new dry run
+     and approval. A failed send is never retried; check the history first.
    - Reaction: `run --yes -- react CHAT_ID --message MESSAGE_ID --reaction like --json`
      (`like love laugh surprise sad angry`; `--remove` instead of `--reaction` removes yours).
    - Unsend: `run --yes -- unsend CHAT_ID --message MESSAGE_ID --json`. Irreversible, own messages
@@ -242,7 +266,8 @@ for real. Never use `line read` just to "clear" unread counts; list unread chats
    ([references/errors.md](references/errors.md), "Lost response"). The exception is `busy`
    (exit 75, "another line command is using the session"): the session lock is taken before
    anything reaches LINE, so nothing was sent. Say so, wait a few seconds, and send again only
-   after the user confirms again. This happens while `watch.py` is syncing.
+   after the user confirms again (a failed `send` reports `may_have_been_delivered`; its plan is
+   used up, so this too starts with a new dry run). This happens while `watch.py` is syncing.
 
 Sending works (verified live on v0.4.0: text to a direct chat; on v0.5.0: text, a mention after an
 emoji, @All and a reply to an older message in a group; on v0.9.0: text to a group; all end-to-end
@@ -266,15 +291,15 @@ as plain `send` (verified live on v0.5.0, including an older target).
 3. line verifies the target before sending: it must be in this chat within 10 pages / 1000
    messages / 30 s of history (`message_not_found` or `lookup_incomplete` otherwise; nothing was
    sent). An older archived message therefore cannot be replied to; say so.
-4. The confirmation must show the quoted original (time, sender, first line), the reply text and the
-   chat. Wait for an explicit yes.
-5. Then run once:
+4. Dry run, with the reply text in a file as for any send:
    ```
-   python "<SKILL_DIR>/scripts/lineq.py" run --yes -- send CHAT_ID --stdin --reply-to MESSAGE_ID --json <<'EOF'
-   reply text here
-   EOF
+   python "<SKILL_DIR>/scripts/lineq.py" run -- send CHAT_ID --stdin --reply-to MESSAGE_ID --json < TEXT.txt
    ```
-   A reply can itself be a file: `run --yes -- send CHAT_ID --file PATH --reply-to MESSAGE_ID --json`.
+   Show the user `preview.display`: it quotes the original (time, sender, first line) above the reply
+   text and the chat. If it says `NOT VERIFIED` for the reply target, show the original yourself.
+   Wait for an explicit yes.
+5. Then send once: the same command with `run --yes --plan PLAN`. A reply can itself be a file:
+   `send CHAT_ID --file PATH --reply-to MESSAGE_ID --json`, also in two runs.
 
 ### Mentioning someone (@name)
 
@@ -289,10 +314,11 @@ mention needs `--mentions` (groups and rooms; text or stdin sends only, not file
    them with a script instead of counting by hand, for example in Python
    `len(text[:i].encode("utf-16-le")) // 2`. Mention everyone with `{"start":0,"end":4,"all":true}`
    over `@All`.
-3. Show the user the text and who is mentioned, then send once:
-   `run --yes -- send CHAT_ID --stdin --mentions '[{"start":3,"end":9,"mid":"USER_MID"}]' --json`
-   with the text on stdin (a heredoc, as for any send) exactly as measured.
-   line rejects overlapping or misplaced spans before anything is sent.
+3. Dry run with the text on stdin exactly as measured:
+   `run -- send CHAT_ID --stdin --mentions '[{"start":3,"end":9,"mid":"USER_MID"}]' --json < TEXT.txt`
+   Overlapping or misplaced spans are a usage error (exit `2`). `preview.display` shows which words
+   are linked to which person: check them, show it to the user, and after an explicit yes send once
+   with `run --yes --plan PLAN` and the same arguments.
 
 Never use a write command to "test" something, and never loop over several chats without the user
 naming each one. The only way to message several chats at once is `broadcast.py` (next section),
@@ -331,8 +357,8 @@ with `--yes`. Never build a loop of `send` calls yourself.
    `--max-recipients` (default 50). With `--file`, the text goes first and the file second.
    `--file` refuses secrets, hidden files, links, the archive and, if the user set
    `[attachments] allowed_dirs`, other folders (`attachment_blocked`, exit `2`). Never copy or
-   rename a file to get around it; see [references/safety.md](references/safety.md). This check
-   covers `broadcast.py` only, not `lineq.py run -- send`.
+   rename a file to get around it; see [references/safety.md](references/safety.md). The
+   same check covers `lineq.py run -- send`.
 5. **It stops at the first failure and nothing is retried.** The report has `results[]`, each
    `sent`, `failed` or `not_attempted`, and `summary` counts. Tell the user exactly who received
    it, who failed (`may_have_been_delivered: true` means a lost answer may still have been

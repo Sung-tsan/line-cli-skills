@@ -21,9 +21,27 @@ now pins v0.9.2 (and also knows v0.9.1). Nothing was run live on v0.9.2.
   settings. A TOML syntax error still drops every setting, `archive_root` included: on Windows write
   folders with forward slashes or in single quotes.
 - This is defence in depth against a one-step tricked send, not a boundary: an agent with a shell
-  can copy a file elsewhere. `lineq.py run -- send --file/--image` is not covered by this change.
+  can copy a file elsewhere. `lineq.py run -- send --file/--image` runs the same check.
+- **Breaking:** a single send now needs the plan of its preview. `lineq.py run -- send ...` is a dry
+  run (exit 3) that returns `preview` (with a ready-to-show `display`) and `plan`; `run --yes --plan
+  PLAN -- send ...` sends once, and only if chat, text, file bytes, reply target, mentions and the
+  encryption setting are unchanged (`plan_mismatch`, exit 3). `run --yes -- send` without `--plan` is
+  a usage error (exit 2). This guards against mistakes, not against an agent that calls `line`
+  directly; `react`, `unsend`, `read`, invites and block still need only `--yes`.
+- A plan works for one attempt, also after a timeout (`plan_used`, exit 3), so rerunning an approved
+  command cannot deliver the message twice. Used plans are recorded as tiny files in `used-plans/` in
+  the skill's data folder and are never deleted automatically; if one cannot be written nothing is
+  sent (`plan_not_recorded`). Every dry run gives a new plan.
+- When the chat's name cannot be looked up for the moment and the archive has none, no plan is issued
+  (`chat_name_unavailable`); a name from the archive is labelled as such, and any other unknown name
+  shows `NAME NOT VERIFIED`.
 
 ### Fixed
+- `lineq.py run -- send` reads its arguments strictly: a forgotten `--text` value no longer turns the
+  added `--require-e2ee` into the message text, invalid UTF-8 on stdin is refused instead of altered,
+  a chat name is refused (use the full ID), and `--stdin` on a terminal no longer waits forever.
+- The `encryption_required` hint and docs say that a send without the end-to-end-encryption guard
+  needs a new preview and plan with `--allow-non-e2ee`.
 - The oversized-attachment error reworded in line v0.9.1 is classified as `attachment_too_large`
   again, so a sync records it as too large instead of asking for the file on every run. The error
   `send` prints for such a file (`attachment must be a regular file no larger than 20 MiB`) gets the

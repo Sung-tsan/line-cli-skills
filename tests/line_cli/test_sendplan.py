@@ -1,0 +1,677 @@
+"""Preview and single-use plan of `lineq.py run -- send` (linecore/sendplan.py)."""
+
+import ast
+import hashlib
+import io
+import json
+import os
+import stat
+import sys
+import time
+
+import pytest
+
+from . import helpers
+from .helpers import GID, IS_WINDOWS, NOT_LOGGED_IN, SCRIPTS, UID, load_script, resp, rule
+
+lineq = load_script("lineq")
+broadcast = load_script("broadcast")
+sendplan = lineq.sendplan
+
+ALICE_MID = "u" + "1" * 32
+BOB_MID = "u" + "2" * 32
+SENT = {"id": "m1", "chat_id": UID, "encrypted": True}
+
+
+def contact_rule(name="Alice", **kw):
+    row = {"mid": UID, "effectiveDisplayName": name, "status": "resolved"}
+    return rule(["contacts", "--mid", UID, "--json"], **{"stdout": [row], **kw})
+
+
+def members_rule(**kw):
+    data = {
+        "chat": {"id": GID, "name": "Team", "name_status": "resolved"},
+        "members": [
+            {"mid": ALICE_MID, "name": "Alice Chen", "name_status": "resolved"},
+            {"mid": BOB_MID, "name": None, "name_status": "unavailable"},
+        ],
+    }
+    return rule(["members", GID, "--json"], **{"stdout": data, **kw})
+
+
+@pytest.fixture
+def line(fake_line):
+    fake_line.scenario([contact_rule(), members_rule(), rule(prefix=["send"], stdout=SENT)])
+    return fake_line
+
+
+@pytest.fixture(autouse=True)
+def no_waits(monkeypatch):
+    monkeypatch.setattr(lineq.runner, "_sleep", lambda s: None)
+
+
+@pytest.fixture
+def go(monkeypatch, capsys):
+    """Run `lineq.py run [opts] -- send ...` in process: (exit code, JSON)."""
+
+    def run(line_args, *opts, stdin=None):
+        data = stdin.encode("utf-8") if isinstance(stdin, str) else stdin or b""
+        monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(data), encoding="utf-8"))
+        code = lineq.main(["run", *opts, "--", *line_args])
+        return code, json.loads(capsys.readouterr().out)
+
+    return run
+
+
+def sends(fake_line):
+    return [c for c in fake_line.calls() if "send" in c["args"][:2]]
+
+
+def markers():
+    folder = sendplan.used_plans_dir()
+    return sorted(p.name for p in folder.iterdir()) if folder.is_dir() else []
+
+
+TEXT = ["send", UID, "--stdin", "--json"]
+
+
+# ---------------------------------------------------------------- dry run
+
+
+def test_dry_run_previews_and_never_calls_send(line, go):
+    code, out = go(TEXT, stdin="哈囉 😀")
+    assert code == 3 and out["ok"] is False and out["sent"] is False
+    assert out["mode"] == "dry_run" and out["error"]["kind"] == "confirmation_required"
+    assert sendplan.PLAN.fullmatch(out["plan"]) and out["warnings"] == []
+    preview = out["preview"]
+    assert preview["chat"] == {
+        "id": UID,
+        "type": "direct",
+        "name": "Alice",
+        "name_status": "resolved",
+        "name_source": "line",
+    }
+    assert preview["text"]["content"] == "哈囉 😀" and preview["text"]["utf16_units"] == 5
+    assert preview["require_e2ee"] is True and preview["attachment"] is None
+    for shown in ("Alice", UID, "哈囉 😀"):
+        assert shown in preview["display"]
+    assert sends(line) == [] and markers() == []
+    assert all(argv[0] == "--read-only" for argv in line.raw_argv_calls())
+
+
+def test_two_dry_runs_of_the_same_text_give_different_plans(line, go):
+    first = go(TEXT, stdin="OK")[1]["plan"]
+    second = go(TEXT, stdin="OK")[1]["plan"]
+    assert first != second
+    # both approvals are valid, each once: the user can say "OK" twice
+    assert go(TEXT, "--yes", "--plan", first, stdin="OK")[0] == 0
+    assert go(TEXT, "--yes", "--plan", second, stdin="OK")[0] == 0
+    assert len(sends(line)) == 2
+
+
+# ---------------------------------------------------------------- apply
+
+
+def test_matching_plan_sends_exactly_once_with_the_rebuilt_argv(line, go):
+    plan = go(TEXT, stdin="哈囉\n")[1]["plan"]
+    before = len(line.calls())
+    code, out = go(TEXT, "--yes", "--plan", plan, stdin="哈囉\n")
+    assert code == 0 and out["ok"] and out["data"] == SENT and out["plan"] == plan
+    (call,) = line.calls()[before:]  # no lookups on apply: the send is the only `line` call
+    assert call["args"] == ["send", UID, "--stdin", "--json", "--require-e2ee"]
+    assert call["stdin"] == "哈囉\n"
+    assert markers() == [plan]
+
+
+def test_every_option_reaches_line_in_canonical_form(line, go):
+    raw = json.dumps([{"end": 6, "mid": ALICE_MID, "start": 0}, {"start": 7, "end": 11, "all": 1}])
+    raw = raw.replace('"all": 1', '"all": true')
+    args = ["send", "--text=@Alice @All", "-mentions", raw, f"id:{GID}", "--reply-to", "77"]
+    args += ["--timeout", "30s", "--show-ids"]
+    line.scenario(
+        [
+            members_rule(),
+            rule(prefix=["messages"], stdout=[]),
+            rule(prefix=["send"], stdout=SENT),
+        ]
+    )
+    plan = go(args, "--allow-non-e2ee")[1]["plan"]
+    assert go(args, "--allow-non-e2ee", "--yes", "--plan", plan)[0] == 0
+    (call,) = sends(line)
+    canonical = f'[{{"start":0,"end":6,"mid":"{ALICE_MID}"}},{{"start":7,"end":11,"all":true}}]'
+    assert call["args"] == [
+        *("send", GID, "--stdin", "--reply-to", "77", "--mentions", canonical),
+        *("--timeout", "30s", "--show-ids", "--json"),
+    ]
+    assert call["stdin"] == "@Alice @All"
+
+
+def test_same_plan_twice_sends_once(line, go):
+    plan = go(TEXT, stdin="OK")[1]["plan"]
+    assert go(TEXT, "--yes", "--plan", plan, stdin="OK")[0] == 0
+    before = len(line.calls())
+    code, out = go(TEXT, "--yes", "--plan", plan, stdin="OK")
+    assert code == 3 and out["error"]["kind"] == "plan_used" and out["sent"] is False
+    assert "may have been delivered" in out["error"]["message"]
+    assert len(line.calls()) == before and len(sends(line)) == 1
+
+
+@pytest.mark.parametrize("opts", [["--yes"], ["--plan", "00000000-000000000000"]])
+def test_yes_and_plan_only_work_together(line, go, monkeypatch, opts):
+    monkeypatch.setattr(sendplan, "read_stdin_text", lambda: pytest.fail("stdin was read"))
+    code, out = go(TEXT, *opts, stdin="hi")
+    assert code == 2 and out["error"]["kind"] == "usage" and "--plan" in out["error"]["message"]
+    assert line.calls() == [] and markers() == []
+
+
+@pytest.mark.parametrize("args", [["chats", "--json"], ["react", UID, "--message", "1"]])
+def test_plan_is_refused_for_other_commands(line, go, args):
+    code, out = go(args, "--yes", "--plan", "00000000-000000000000")
+    assert code == 2 and out["error"]["kind"] == "usage" and line.calls() == []
+
+
+MENTION = [{"start": 0, "end": 2, "mid": ALICE_MID}]
+
+
+@pytest.mark.parametrize(
+    ("args", "stdin", "opts"),
+    [
+        (["send", "C" + "D" * 43], "hi all\n", []),
+        (None, "hi alL\n", []),
+        (None, "hi all", []),  # one trailing newline less
+        (None, "hi all\n\n", []),
+        (None, "hi all\r\n", []),
+        (["--reply-to", "78"], "hi all\n", []),
+        (["--reply-to", ""], "hi all\n", []),
+        (["--mentions", json.dumps([{**MENTION[0], "end": 3}])], "hi all\n", []),
+        (["--mentions", json.dumps([{**MENTION[0], "mid": BOB_MID}])], "hi all\n", []),
+        (["--mentions", ""], "hi all\n", []),
+        (None, "hi all\n", ["--allow-non-e2ee"]),
+    ],
+)
+def test_any_difference_is_refused_before_calling_line(line, go, args, stdin, opts):
+    def build(change=None):
+        parts = {"--reply-to": "77", "--mentions": json.dumps(MENTION)}
+        chat = GID
+        if change and change[0] == "send":
+            chat = change[1]
+        elif change:
+            parts[change[0]] = change[1]
+        flags = [x for flag, value in parts.items() if value for x in (flag, value)]
+        return ["send", chat, "--stdin", *flags]
+
+    line.scenario(
+        [members_rule(), rule(prefix=["messages"], stdout=[]), rule(prefix=["send"], stdout=SENT)]
+    )
+    plan = go(build(), stdin="hi all\n")[1]["plan"]
+    before = len(line.calls())
+    code, out = go(build(args), *opts, "--yes", "--plan", plan, stdin=stdin)
+    assert code == 3 and out["error"]["kind"] == "plan_mismatch" and out["sent"] is False
+    assert out["given_plan"] == plan and "plan" not in out
+    assert len(line.calls()) == before and markers() == []
+    # the approved request itself is still good
+    assert go(build(), "--yes", "--plan", plan, stdin="hi all\n")[0] == 0
+
+
+@pytest.mark.parametrize("plan", ["../../evil", "", "0123456789ab", "ABCDEF01-000000000000"])
+def test_a_plan_of_another_shape_never_matches(line, go, plan):
+    code, out = go(TEXT, "--yes", "--plan", plan, stdin="hi")
+    assert code in (2, 3) and out["sent"] is False
+    assert line.calls() == [] and markers() == []
+
+
+def test_a_broadcast_plan_is_not_accepted(line, go):
+    plan = broadcast.plan_hash([UID], broadcast.Message("hi", None))
+    assert go(TEXT, "--yes", "--plan", plan, stdin="hi")[1]["error"]["kind"] == "plan_mismatch"
+
+
+def test_what_line_does_not_receive_is_not_part_of_the_plan(line, go):
+    plan = go(TEXT, stdin="hi")[1]["plan"]
+    code, _ = go(["send", UID, "--text", "hi", "--timeout", "2m"], "--yes", "--plan", plan)
+    assert code == 0 and len(sends(line)) == 1
+
+
+# ---------------------------------------------------------------- the marker
+
+
+def test_marker_write_failure_sends_nothing(line, go):
+    plan = go(TEXT, stdin="hi")[1]["plan"]
+    folder = sendplan.used_plans_dir()
+    folder.parent.mkdir(parents=True, exist_ok=True)
+    folder.write_text("a file where the folder belongs")
+    code, out = go(TEXT, "--yes", "--plan", plan, stdin="hi")
+    assert code == 1 and out["error"]["kind"] == "plan_not_recorded" and out["sent"] is False
+    assert sends(line) == []
+
+
+def test_marker_that_cannot_be_flushed_sends_nothing_and_uses_the_plan(line, go, monkeypatch):
+    def full(fd):
+        raise OSError(28, "No space left on device")
+
+    plan = go(TEXT, stdin="hi")[1]["plan"]
+    with monkeypatch.context() as patch:
+        patch.setattr(sendplan.os, "fsync", full)
+        assert go(TEXT, "--yes", "--plan", plan, stdin="hi")[0] == 1
+    assert go(TEXT, "--yes", "--plan", plan, stdin="hi")[1]["error"]["kind"] == "plan_used"
+    assert sends(line) == []
+
+
+def test_marker_is_private_and_holds_no_chat_data(line, go):
+    plan = go(TEXT, stdin="secret text")[1]["plan"]
+    go(TEXT, "--yes", "--plan", plan, stdin="secret text")
+    marker = sendplan.used_plans_dir() / plan
+    content = marker.read_text(encoding="utf-8")
+    assert UID not in content and "secret" not in content and len(content) == 21
+    if not IS_WINDOWS:
+        assert stat.S_IMODE(marker.stat().st_mode) == 0o600
+
+
+def test_old_markers_are_never_cleaned_up(line, go):
+    plan = go(TEXT, stdin="hi")[1]["plan"]
+    go(TEXT, "--yes", "--plan", plan, stdin="hi")
+    year_ago = time.time() - 365 * 24 * 3600
+    os.utime(sendplan.used_plans_dir() / plan, (year_ago, year_ago))
+    other = go(TEXT, stdin="hi")[1]["plan"]
+    assert go(TEXT, "--yes", "--plan", other, stdin="hi")[0] == 0
+    assert go(TEXT, "--yes", "--plan", plan, stdin="hi")[1]["error"]["kind"] == "plan_used"
+
+
+@pytest.mark.parametrize(
+    ("answer", "opts", "kind", "maybe"),
+    [
+        ({"sleep": 5}, ["--timeout", "0.5"], "timeout", True),
+        ({"exit": 1, "stderr": "line: send did not return success"}, [], "error", True),
+        ({"exit": 1, "stderr": "dial tcp: i/o timeout"}, [], "network", True),
+        ({"exit": 75, "stderr": "another line command is using the session"}, [], "busy", False),
+        ({"exit": 1, "stderr": "line: read-only mode is on"}, [], "read_only", False),
+    ],
+)
+def test_failed_send_is_not_retried_and_uses_up_the_plan(line, go, answer, opts, kind, maybe):
+    line.scenario([contact_rule(), rule(prefix=["send"], **answer)])
+    plan = go(TEXT, stdin="hi")[1]["plan"]
+    code, out = go(TEXT, "--yes", "--plan", plan, *opts, stdin="hi")
+    assert code == 1 and out["error"]["kind"] == kind and out["error"]["retryable"] is False
+    assert out["may_have_been_delivered"] is maybe and "new dry run" in out["message"]
+    if kind == "timeout":
+        assert "may have completed" in out["error"]["hint"]
+    assert go(TEXT, "--yes", "--plan", plan, stdin="hi")[1]["error"]["kind"] == "plan_used"
+    assert len(sends(line)) == 1
+
+
+# ---------------------------------------------------------------- attachments
+
+
+@pytest.fixture
+def photo(tmp_path):
+    path = tmp_path / "photo.png"
+    path.write_bytes(b"\x89PNG version A")
+    return path
+
+
+def test_attachment_preview_and_send_use_the_inspected_bytes(line, go, photo, monkeypatch):
+    args = ["send", UID, "--file", str(photo)]
+    code, out = go(args)
+    digest = hashlib.sha256(photo.read_bytes()).hexdigest()
+    shown = out["preview"]["attachment"]
+    assert code == 3 and shown["sha256"] == digest and shown["path"] == os.path.realpath(photo)
+    assert digest in out["preview"]["display"] and "note" not in shown
+
+    real = lineq.runner.run_line
+
+    def swap_first(argv, **kw):  # the file changes after the check, before `line` reads it
+        photo.write_bytes(b"\x89PNG version B")
+        return real(argv, **kw)
+
+    monkeypatch.setattr(lineq.runner, "run_line", swap_first)
+    assert go(args, "--yes", "--plan", out["plan"])[0] == 0
+    (call,) = sends(line)
+    assert call["file_sha256"] == digest and call["file_name"] == "photo.png"
+    assert call["args"][2] == "--file" and call["args"][4:] == ["--json", "--require-e2ee"]
+    assert not os.path.exists(os.path.dirname(call["args"][3]))
+
+
+def test_changed_bytes_name_or_kind_are_a_mismatch(line, go, photo):
+    plan = go(["send", UID, "--file", str(photo)])[1]["plan"]
+    before = len(line.calls())
+    renamed = photo.with_name("other.png")
+    renamed.write_bytes(photo.read_bytes())
+    attempts = [["--image", str(photo)], ["--file", str(renamed)]]
+    for args in attempts:
+        out = go(["send", UID, *args], "--yes", "--plan", plan)[1]
+        assert out["error"]["kind"] == "plan_mismatch"
+    photo.write_bytes(b"\x89PNG version B")  # same size
+    out = go(["send", UID, "--file", str(photo)], "--yes", "--plan", plan)[1]
+    assert out["error"]["kind"] == "plan_mismatch"
+    assert len(line.calls()) == before and markers() == []
+
+
+def test_image_preview_says_the_hash_covers_the_source_only(line, go, photo):
+    _, out = go(["send", UID, "--image", str(photo)])
+    assert "re-encoded JPEG" in out["preview"]["attachment"]["note"]
+    assert "source file only" in out["preview"]["display"]
+    assert out["warnings"] == [] and "refuse" not in json.dumps(out).lower()
+
+
+@pytest.mark.parametrize("flag", ["--file", "--image"])
+def test_blocked_attachment_gets_no_plan_and_no_line_call(line, go, tmp_path, flag):
+    secret = tmp_path / "id_rsa"
+    secret.write_text("x")
+    code, out = go(["send", UID, flag, str(secret)])
+    assert code == 2 and out["error"]["kind"] == "attachment_blocked"
+    assert out["error"]["reason"] == "sensitive_name" and "plan" not in out
+    assert line.calls() == []
+
+
+def test_staging_failure_sends_nothing_and_keeps_the_plan(line, go, photo, monkeypatch):
+    def full(*a, **kw):
+        raise OSError(28, "No space left on device")
+
+    args = ["send", UID, "--file", str(photo)]
+    plan = go(args)[1]["plan"]
+    with monkeypatch.context() as patch:
+        patch.setattr(lineq.attach.tempfile, "TemporaryDirectory", full)
+        code, out = go(args, "--yes", "--plan", plan)
+    assert code == 1 and out["error"]["kind"] == "attachment_staging_failed"
+    assert sends(line) == [] and markers() == []
+    assert go(args, "--yes", "--plan", plan)[0] == 0
+
+
+# ---------------------------------------------------------------- strict input
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["Alice", "--text", "hi"],
+        [UID + "\n", "--text", "hi"],
+        ["--text", "hi"],
+        [UID, UID, "--text", "hi"],
+        [UID, "--text", "hi", "there"],
+        [UID],
+        [UID, "--json", "--text"],
+        [UID, "--text", "a", "--text", "b"],
+        [UID, "--text", "a", "--stdin"],
+        [UID, "--text", "a", "--file", "b"],
+        [UID, "--text", "a", "--colour", "red"],
+        [UID, "--text", "a", "--require-e2ee=false"],
+        [UID, "--text", "a", "--"],
+        [UID, "--text", "a", "--help"],
+        [UID, "--text", "a", "--reply-to", "+5"],
+        [UID, "--text", "a", "--reply-to", "0"],
+        [UID, "--text", "a", "--timeout", "soon"],
+        [UID, "--text", " \n"],
+        [UID, "--text", ""],
+        [UID, "--file", ""],
+        [UID, "--file", "missing.pdf"],
+        [UID, "--image", "a.png", "--reply-to", "5"],
+        [UID, "--file", "a.png", "--mentions", "[]"],
+    ],
+)
+def test_bad_send_arguments_are_usage_errors(line, go, args):
+    code, out = go(["send", *args])
+    assert code == 2 and out["error"]["kind"] == "usage" and "plan" not in out
+    assert line.calls() == []
+
+
+def test_send_behind_a_global_option_is_refused(line, go):
+    for flag in ("--read-only", "--read-only=false", "--error-format=json"):
+        code, out = go([flag, "send", UID, "--text", "hi"], "--yes", "--plan", "x")
+        assert code == 2 and out["error"]["kind"] == "usage"
+    assert line.calls() == []
+
+
+def test_lineq_stdin_flag_needs_send_stdin(line, go):
+    assert go(["send", UID, "--text", "hi"], "--stdin")[0] == 2
+
+
+@pytest.mark.parametrize("data", [b"", b" \n", b"\xff\xfe", b"x" * 10_001, "😀".encode() * 10_001])
+def test_stdin_problems_are_usage_errors(line, go, data):
+    code, out = go(TEXT, stdin=data)
+    assert code == 2 and out["error"]["kind"] == "usage" and line.calls() == []
+
+
+def test_a_terminal_on_stdin_is_refused_without_waiting(line, monkeypatch, capsys):
+    class Terminal:
+        buffer = None  # reading would raise
+
+        def isatty(self):
+            return True
+
+    monkeypatch.setattr(sys, "stdin", Terminal())
+    assert lineq.main(["run", "--", *TEXT]) == 2
+
+
+@pytest.mark.parametrize(
+    "rows",
+    [
+        "{",
+        "[]",
+        "{}",
+        '[{"start":0,"end":1,"MID":"ALICE"}]',
+        '[{"start":0,"start":1,"end":2,"mid":"ALICE"}]',
+        '[{"start":0,"end":1,"mid":"ALICE","all":true}]',
+        '[{"start":0,"end":1,"all":1}]',
+        '[{"start":0,"end":1,"all":false}]',
+        '[{"start":0,"end":1}]',
+        '[{"start":0,"end":1,"mid":"Alice"}]',
+        '[{"start":false,"end":1,"all":true}]',
+        '[{"start":0,"end":3,"all":true}]',  # splits the emoji
+        '[{"start":0,"end":99,"all":true}]',
+        '[{"start":1,"end":1,"all":true}]',
+        '[{"start":0,"end":2,"all":true},{"start":1,"end":4,"all":true}]',
+    ],
+)
+def test_bad_mentions_are_usage_errors(line, go, rows):
+    rows = rows.replace("ALICE", ALICE_MID)
+    code, out = go(["send", GID, "--text", "ab😀", "--mentions", rows])
+    assert code == 2 and out["error"]["kind"] == "usage" and line.calls() == []
+
+
+def test_mentioning_everyone_needs_a_group(line, go):
+    everyone = '[{"start":0,"end":2,"all":true}]'
+    assert go(["send", UID, "--text", "hi", "--mentions", everyone])[0] == 2
+
+
+# ---------------------------------------------------------------- what the human sees
+
+
+def test_trailing_newlines_and_hidden_characters_are_visible(line, go):
+    _, out = go(TEXT, stdin="pay\u202e 100\u200b\u200b 👨‍👩‍👧\n\n")
+    facts = out["preview"]["text"]
+    assert facts["trailing_newline"] is True and facts["content"].endswith("\n\n")
+    assert facts["hidden_characters"] == [
+        {"code": "U+202E", "count": 1},
+        {"code": "U+200B", "count": 2},
+    ]
+    display = out["preview"]["display"]
+    assert display.count("⏎ (trailing newline)") == 2
+    assert "pay<U+202E> 100<U+200B><U+200B> 👨‍👩‍👧\n" in display and "\u202e" not in display
+    assert "⏎" not in go(TEXT, stdin="hi")[1]["preview"]["display"]
+
+
+def test_names_cannot_fake_preview_lines(line, go):
+    line.scenario([contact_rule("Eve\nID:         U-someone-else\u202e")])
+    display = go(TEXT, stdin="hi")[1]["preview"]["display"]
+    assert display.splitlines()[0] == "To:         Eve<U+000A>ID:         U-someone-else<U+202E>"
+
+
+def test_no_e2ee_is_said_plainly(line, go):
+    assert "LINE can read" in go(TEXT, "--allow-non-e2ee", stdin="x")[1]["preview"]["display"]
+    out = go([*TEXT, "--require-e2ee"], "--allow-non-e2ee", stdin="x")[1]
+    assert out["preview"]["require_e2ee"] is True  # the explicit flag wins
+
+
+def test_mentions_are_named_from_the_members_call(line, go):
+    rows = [{"start": 0, "end": 2, "mid": ALICE_MID}, {"start": 3, "end": 5, "mid": BOB_MID}]
+    _, out = go(["send", GID, "--text", "@A @B", "--mentions", json.dumps(rows)])
+    first, second = out["preview"]["mentions"]
+    assert first["text"] == "@A" and first["name"] == "Alice Chen"
+    assert second["name"] is None and any(BOB_MID in w for w in out["warnings"])
+    assert f"@B -> NAME NOT VERIFIED ({BOB_MID})" in out["preview"]["display"]
+    assert out["preview"]["chat"]["name"] == "Team" and len(line.calls()) == 1
+
+
+# ---------------------------------------------------------------- unknown names
+
+
+def archive_chat(root, chat_id=UID, name="Alice", records=()):
+    folder = root / f"{name}__{chat_id}"
+    folder.mkdir(parents=True)
+    state = {"name": name, "chat_id": chat_id, "self_mid": BOB_MID}
+    (folder / "state.json").write_text(json.dumps(state), encoding="utf-8")
+    lines = "".join(json.dumps(r) + "\n" for r in records)
+    (folder / "messages.jsonl").write_text(lines, encoding="utf-8")
+    return folder
+
+
+TRANSIENT = [
+    (helpers.BUSY, "busy"),
+    (resp(1, "", "line: dial tcp: i/o timeout"), "network"),
+]
+
+
+@pytest.mark.parametrize(("failure", "cause"), TRANSIENT)
+@pytest.mark.parametrize("chat_id", [UID, GID])
+def test_transient_lookup_failure_without_archived_name_gives_no_plan(
+    line, go, archive_root, failure, cause, chat_id
+):
+    archive_root.mkdir()
+    line.scenario(
+        [rule(prefix=[command], responses=[failure]) for command in ("contacts", "members")]
+    )
+    code, out = go(["send", chat_id, "--text", "hi"])
+    assert code == 1 and "plan" not in out and "preview" not in out
+    assert out["error"]["kind"] == "chat_name_unavailable" and out["error"]["retryable"] is True
+    assert out["error"]["cause"]["kind"] == cause and out["sent"] is False
+
+
+def test_lookup_timeout_without_archived_name_gives_no_plan(line, go, monkeypatch):
+    monkeypatch.setattr(lineq.runner, "DEFAULT_TIMEOUT", 0.3)
+    line.scenario([contact_rule(sleep=5)])
+    code, out = go(TEXT, stdin="hi")
+    assert code == 1 and "plan" not in out and out["error"]["cause"]["kind"] == "timeout"
+
+
+def test_transient_lookup_failure_uses_the_archived_name_with_a_label(line, go, archive_root):
+    archive_chat(archive_root)
+    line.scenario([rule(prefix=["contacts"], responses=[helpers.BUSY])])
+    code, out = go(TEXT, stdin="hi")
+    chat = out["preview"]["chat"]
+    assert code == 3 and out["plan"] and chat["name"] == "Alice"
+    assert chat["name_status"] == "lookup_failed" and chat["name_source"] == "archive"
+    assert chat["error"]["kind"] == "busy" and out["warnings"]
+    assert "Alice (from local archive) - NAME NOT VERIFIED" in out["preview"]["display"]
+
+
+@pytest.mark.parametrize(
+    ("answer", "status"),
+    [
+        (
+            {
+                "exit": 1,
+                "stdout": [{"mid": UID, "effectiveDisplayName": "", "status": "unavailable"}],
+                "stderr": "line: 1 of 1 requested contacts unavailable",
+            },
+            "not_found",
+        ),
+        ({"exit": 1, "stderr": "line: LINE request failed"}, "lookup_failed"),
+        ({"stdout": "oops"}, "lookup_failed"),
+        ({"stdout": []}, "lookup_failed"),
+    ],
+)
+def test_other_unknown_names_get_a_plan_with_a_loud_notice(line, go, answer, status):
+    line.scenario([rule(prefix=["contacts"], **answer)])
+    code, out = go(TEXT, stdin="hi")
+    assert code == 3 and out["plan"] and out["preview"]["chat"]["name"] is None
+    assert out["preview"]["chat"]["name_status"] == status
+    assert f"NAME NOT VERIFIED ({status})" in out["preview"]["display"] and out["warnings"]
+
+
+def test_unusable_line_gives_exit_1_and_no_plan(line, go):
+    line.scenario([rule(prefix=["contacts"], responses=[NOT_LOGGED_IN])])
+    code, out = go(TEXT, stdin="hi")
+    assert code == 1 and out["error"]["kind"] == "not_logged_in" and "plan" not in out
+
+
+def test_missing_binary_gives_exit_1_and_no_plan(go):
+    code, out = go(TEXT, stdin="hi")
+    assert code == 1 and out["error"]["kind"] == "binary_missing" and "plan" not in out
+
+
+def test_unreadable_archive_is_not_reported_as_not_archived(line, go, archive_root):
+    archive_root.write_text("a file, so it cannot be listed")
+    line.scenario([rule(prefix=["contacts"], responses=[helpers.BUSY])])
+    code, out = go(TEXT, stdin="hi")
+    assert code == 1 and "plan" not in out
+    assert any("archive could not be read" in w for w in out["warnings"])
+
+
+def test_missing_configured_archive_and_broken_state_are_warned_about(line, go, archive_root):
+    args = ["send", UID, "--text", "hi", "--reply-to", "77"]
+    line.scenario([contact_rule(), rule(prefix=["messages"], stdout=[])])
+    assert any("does not exist" in w for w in go(args)[1]["warnings"])
+    (archive_chat(archive_root) / "state.json").write_text("{")
+    assert any("could not be read completely" in w for w in go(args)[1]["warnings"])
+
+
+# ---------------------------------------------------------------- reply target
+
+TARGET = {"id": "77", "from": UID, "created_time": 1700000000000, "text": "lunch?\nor dinner"}
+REPLY = ["send", UID, "--text", "yes", "--reply-to", "77"]
+
+
+def test_reply_target_from_the_archive_needs_no_messages_call(line, go, archive_root):
+    archive_chat(archive_root, records=[TARGET])
+    reply = go(REPLY)[1]["preview"]["reply_to"]
+    assert reply["status"] == "found" and reply["source"] == "archive"
+    assert reply["first_line"] == "lunch?" and reply["sender"] == "Alice" and reply["time"]
+    assert [a[0] for a in line.argv_calls()] == ["contacts"]
+
+
+@pytest.mark.parametrize(
+    ("answer", "status"),
+    [
+        ({"stdout": [TARGET]}, "found"),
+        ({"stdout": []}, "not_found"),
+        ({"exit": 1, "stderr": "line: LINE request failed"}, "lookup_failed"),
+    ],
+)
+def test_reply_target_from_recent_history(line, go, answer, status):
+    line.scenario([contact_rule(), rule(prefix=["messages"], **answer)])
+    code, out = go(REPLY)
+    reply = out["preview"]["reply_to"]
+    assert code == 3 and reply["status"] == status
+    if status == "found":
+        assert reply["source"] == "line" and "Alice: lunch?" in out["preview"]["display"]
+    else:
+        assert reply["first_line"] is None and len(out["warnings"]) == 1
+        assert f"NOT VERIFIED ({status})" in out["preview"]["display"]
+
+
+# ---------------------------------------------------------------- structure
+
+
+def test_text_limit_matches_broadcast():
+    assert sendplan.MAX_TEXT_UNITS == broadcast.MAX_TEXT_UNITS
+
+
+def test_only_the_gated_code_builds_a_send():
+    """`["send", ...]` may appear only behind a plan (comparisons do not count)."""
+    found = []
+    for path in sorted(SCRIPTS.rglob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        compared = {
+            id(part) for node in ast.walk(tree) if isinstance(node, ast.Compare)
+            for part in node.comparators
+        }  # fmt: skip
+        for node in ast.walk(tree):
+            if not isinstance(node, (ast.List, ast.Tuple)) or not node.elts or id(node) in compared:
+                continue
+            first = node.elts[0]
+            if isinstance(first, ast.Constant) and first.value == "send":
+                found.append(path.relative_to(SCRIPTS).as_posix())
+    assert sorted(set(found)) == ["broadcast.py", "linecore/sendplan.py"]
+    # and lineq reaches sendplan's argv in one place only, after claiming the plan
+    source = (SCRIPTS / "lineq.py").read_text(encoding="utf-8")
+    assert source.count("sendplan.send_argv(") == 1
+    assert source.index("sendplan.claim_plan(") < source.index("sendplan.send_argv(")

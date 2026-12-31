@@ -230,7 +230,7 @@ quiet_gap_days = 3                            # messages.md notes silences longe
 vip_chats = ["Alice", "Project Team"]         # watch.py shows a toast for new incoming messages here
 archive_chats = ["Family"]                    # watch.py may also archive these (besides archived chats)
 [attachments]
-allowed_dirs = ["D:/outbox"]                  # optional: broadcast.py --file only sends from here
+allowed_dirs = ["D:/outbox"]                  # optional: files are only sent from here
 ```
 
 `attachments.allowed_dirs` is described in [safety.md](safety.md) ("Local files as attachments").

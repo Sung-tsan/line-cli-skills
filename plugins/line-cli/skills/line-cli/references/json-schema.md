@@ -179,6 +179,27 @@ Error text examples (free text, may change): `letter sealing keys unavailable; r
 | `group_key_registered` | bool | True only if this send registered a new group key. |
 | `request_sequence` | int | Persisted request sequence for this send. |
 
+`lineq.py run -- send ...` (dry run, exit 3) returns `{ok: false, exit_code: null, data: null, error,
+sent: false, mode: "dry_run", preview, plan, warnings}` with `error.kind` `confirmation_required`:
+
+| `preview` field | Notes |
+| --- | --- |
+| `display` | The block to show the user unchanged. |
+| `chat` | `id`, `type` (`direct`, `group`, `room`), `name` (or null), `name_status` (`resolved`, `not_found`, `lookup_failed`), `name_source` (`line`, `archive` or null), `error` when the lookup failed. |
+| `kind` | `text`, `file` or `image`. |
+| `text` | null, or `content`, `bytes`, `utf16_units`, `lines`, `trailing_newline`, `hidden_characters[]` (`code` such as `U+200B`, `count`). |
+| `attachment` | null, or `path` (resolved), `name`, `bytes`, `sha256`; for an image also `note`. |
+| `reply_to` | null, or `id`, `status` (`found`, `not_found`, `lookup_failed`), `source` (`archive`, `line`), `time`, `sender`, `first_line`. |
+| `mentions[]` | `start`, `end`, `text`, `mid`, `all`, `name`, `name_source`. |
+| `require_e2ee` | bool. |
+
+`plan` looks like `1a2b3c4d-0123456789ab`, differs on every dry run and works once. When no plan can be
+issued (exit 1 or 2) `preview` and `plan` are absent.
+
+`run --yes --plan PLAN -- send ...` returns the usual envelope with line's object above in `data`, plus
+`plan`; a failed attempt adds `may_have_been_delivered` and `message`. A refusal has `sent: false` and
+`error.kind` `plan_mismatch`, `plan_used` (both with `given_plan`) or `plan_not_recorded`.
+
 ## react and unsend
 
 Both write one object (`internal/messaging/actions.go:33-38`):

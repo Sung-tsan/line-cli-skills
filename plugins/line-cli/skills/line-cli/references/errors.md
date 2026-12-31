@@ -70,7 +70,10 @@ Procedure:
    - For `react`: the target message's `reactions` contains a `fromUserMid` equal to your MID.
    - For `unsend`: the target message no longer appears in the history.
 4. If it is there (or the effect is already visible), report success. Do not resend.
-5. If it is absent, ask the user before any retry. Only retry on explicit confirmation.
+5. If it is absent, ask the user before any retry. Only retry on explicit confirmation. For `send`
+   that means a new dry run, a new preview and a new yes: the failed attempt used up its plan
+   (`plan_used`). `lineq.py` reports `may_have_been_delivered: false` when the error proves that
+   nothing went out.
 
 After a `file upload did not return success` error, the message may exist without its file. Check the
 message list and inform the user. Do not resend the file as a new message until the user confirms.
@@ -119,15 +122,28 @@ message list and inform the user. Do not resend the file as a new message until 
 | `--max-size needs ...` / `--max-size cannot be more than 1GiB` / `--max-size must be at least 1 byte` | 1 | Kind `usage`. Fix the value; `--max-size` needs `--output PATH`. |
 | `attachment needs a valid file name without path separators or control characters` | 1 | Rename the file. |
 | `open attachment: ...` | 1 | Path does not exist or cannot be read. |
-| `attachment_blocked` (from `broadcast.py`, with `reason`: `symlink`, `hardlink`, `hidden_path`, `line_data`, `sensitive_location`, `sensitive_name`, `private_key`, `network_path`, `outside_allowed_dirs`) | 2 | The skill refused the file; nothing was looked up or sent. Tell the user the reason. Never copy or rename the file to get past it (safety.md). |
+| `attachment_blocked` (from `broadcast.py` and `lineq.py run -- send`, with `reason`: `symlink`, `hardlink`, `hidden_path`, `line_data`, `sensitive_location`, `sensitive_name`, `private_key`, `network_path`, `outside_allowed_dirs`) | 2 | The skill refused the file; nothing was looked up or sent. Tell the user the reason. Never copy or rename the file to get past it (safety.md). |
 | `attachment_blocked` with `reason` `config_invalid` | 2 | `config.toml` cannot be parsed or `[attachments]` has a mistake, so no file may be sent. The message names the problem; let the user fix it before the next sync: if the file cannot be parsed, every other setting (`archive_root` too) is ignored as well. Text still sends. |
-| `attachment_staging_failed` (from `broadcast.py`) | 1 | The private temporary copy could not be written (disk full, temp folder not writable). Nothing was sent. |
+| `attachment_staging_failed` (from `broadcast.py` and `lineq.py run -- send`) | 1 | The private temporary copy could not be written (disk full, temp folder not writable). Nothing was sent. |
 
 ### Sending and reacting
 
+From `lineq.py run -- send` itself (nothing was sent in any of these cases):
+
+| `error.kind` | Exit | What to do |
+| --- | --- | --- |
+| `confirmation_required` | 3 | The normal result of the dry run. Show the user `preview.display` and `warnings`; after an explicit yes run the same command with `run --yes --plan PLAN`. |
+| `plan_mismatch` | 3 | The chat, content or an option differs from the dry run (often a final newline). New dry run, new preview, new yes. |
+| `plan_used` | 3 | This plan already had its one attempt, which may have been delivered. Follow "Lost response"; another send needs a new dry run and a new yes. |
+| `plan_not_recorded` | 1 | The used-plan marker could not be written (disk full, folder not writable), so the send was refused. Fix that, then start with a new dry run. |
+| `chat_name_unavailable` | 1 | The name lookup failed for the moment (`cause`: `busy`, `network` or `timeout`) and the archive has no name for the chat, so no plan was issued. Run the dry run again shortly. |
+| `usage` | 2 | `--yes` without `--plan`, a name instead of a full chat ID, an unknown or repeated option, empty or invalid text, wrong mentions. The message says which. |
+
+From `line`:
+
 | Stderr message (abridged) | Exit | What to do |
 | --- | --- | --- |
-| `This chat doesn't support end-to-end encryption for this message/file. Nothing was sent. This send requires E2EE. ...` (`encryption_required`) | 1 | Nothing was sent: the skill passed `--require-e2ee` and LINE reports no E2EE for this chat (text and files are checked separately). Tell the user that LINE could read the message if it goes out without E2EE; only after an explicit yes run it once with `lineq.py run --yes --allow-non-e2ee -- send ...` (`broadcast.py --allow-non-e2ee` for a broadcast, which needs a new dry run). |
+| `This chat doesn't support end-to-end encryption for this message/file. Nothing was sent. This send requires E2EE. ...` (`encryption_required`) | 1 | Nothing was sent: the skill passed `--require-e2ee` and LINE reports no E2EE for this chat (text and files are checked separately). Tell the user that LINE could read the message if it goes out without E2EE; only after an explicit yes to exactly that, start over with `lineq.py run --allow-non-e2ee -- send ...` (`broadcast.py --allow-non-e2ee` for a broadcast): a new dry run, a new preview and plan, and a yes to that preview. The old plan does not cover it. |
 | `LINE expects an encrypted image in this chat, but reports no Letter Sealing key for it. Nothing was sent.` (v0.9.2+, `encryption_required`) | 1 | Nothing was sent. `--allow-non-e2ee` does not help. Offer to send the picture with `--file`, after a new approval. |
 | `encrypted_image_unavailable` (v0.9.0 and earlier) | 1 | Encrypted `send --image` was disabled upstream. Nothing was sent. Use `--file` instead. |
 | `contact is blocked on LINE; unblock them on your phone before sending` | 1 | Nothing was sent. The user must unblock on the phone. |
@@ -248,7 +264,7 @@ account settings`, so a "connection" message here is usually not a connection pr
 ### `send` to some peers with old Letter Sealing keys fails (e2ee version mismatch)
 
 Scope: `send` works in general (verified live 2026-10-13 on Windows, line-cli v0.4.0: a text message to
-a direct chat was delivered end-to-end encrypted, via `lineq.py run --yes -- send <id> --stdin --json`).
+a direct chat was delivered end-to-end encrypted, via `lineq.py run --yes -- send <id> --stdin --json`, the form before plans were required).
 Re-verified live 2026-10-20 on line-cli v0.5.0 in a group: plain text, `--mentions` (a user span after
 an emoji, and `all:true`), and `--reply-to` an older message, all end-to-end encrypted and read back
 with `messages --details --json`. Only the case below fails.

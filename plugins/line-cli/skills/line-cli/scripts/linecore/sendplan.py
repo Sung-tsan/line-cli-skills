@@ -1,0 +1,644 @@
+"""Preview and single-use approval of one ``line send`` (stdlib only).
+
+A dry run parses the arguments strictly, builds a preview for the human and issues a ``plan``:
+``<nonce>-<digest>``, where the digest covers the nonce and everything LINE will receive. The apply
+step rebuilds the request from the same inputs, compares the digest and claims the plan with an
+exclusive marker file before ``line`` is called, so one approval gives at most one send attempt.
+
+It stops mistakes, drift and blind repeats. It is not a security boundary: whoever has a shell can
+compute a plan or run ``line send`` directly.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import secrets
+import sys
+import time
+import unicodedata
+from collections.abc import Sequence
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from . import attach, names, runner, store
+from .config import Config, default_archive_dir
+from .plan import plan_digest
+
+MAX_TEXT_UNITS = 10_000  # upstream limit, in UTF-16 code units (same as broadcast.py)
+MAX_MENTIONS = 100
+REPLY_WINDOW = 100  # newest messages searched for a reply target that is not archived
+FIRST_LINE_LIMIT = 200
+
+PLAN = re.compile(r"([0-9a-f]{8})-[0-9a-f]{12}")
+USER_MID = re.compile(r"[uU][A-Za-z0-9_-]{43}|u[0-9a-f]{32}")
+GO_DURATION = re.compile(r"0|(?:\d+(?:\.\d+)?(?:ns|us|µs|ms|s|m|h))+")
+VALUE_FLAGS = frozenset({"text", "file", "image", "reply-to", "mentions", "timeout"})
+BOOL_FLAGS = frozenset({"stdin", "json", "show-ids", "require-e2ee"})
+
+# A chat nobody can recognise must not be approved because of a hiccup: rerun the dry run instead.
+TRANSIENT_KINDS = {"busy", "network", "timeout"}
+# `line` cannot be used at all, so a preview would only delay the bad news.
+FATAL_KINDS = {
+    "binary_missing",
+    "exec_failed",
+    "not_logged_in",
+    "session_replaced",
+    "authentication_failed",
+}
+
+# line-cli v0.9.2: PrepareImage (internal/messaging/images.go:37-88). Encrypted chats take
+# these images too (uploadImage, images.go:114-140), so nothing here predicts a refusal.
+IMAGE_NOTE = (
+    "LINE receives a re-encoded JPEG (at most about 1280x1280 pixels in area, quality 60, metadata "
+    "removed, renamed .jpg), so the SHA-256 covers the source file only."
+)
+
+
+class SendUsageError(ValueError):
+    """The arguments or the message cannot be sent as given."""
+
+
+# ---------------------------------------------------------------- arguments
+
+
+@dataclass(frozen=True)
+class SendArgs:
+    chat_id: str
+    source: str  # "text" | "stdin" | "file" | "image"
+    value: str | None  # the text or the path; None for stdin
+    reply_to: str | None = None
+    mentions: str | None = None
+    timeout: str | None = None
+    show_ids: bool = False
+    require_e2ee: bool = False
+
+
+def parse_send_args(line_args: Sequence[str]) -> SendArgs:
+    """Read ``send ...`` the way line's own flag parser does, but refuse whatever is not known.
+
+    A value flag takes the next token verbatim. Values are never echoed in an error.
+    """
+    from lineq import FULL_ID  # same folder; imported late, lineq imports this module
+
+    leading, tokens = runner.split_global(line_args)
+    if leading:
+        raise SendUsageError("put no global option before `send`: a send cannot run read-only")
+    flags: dict[str, str] = {}
+    chats: list[str] = []
+    rest = iter(tokens[1:])
+    for token in rest:
+        if token == "--":
+            raise SendUsageError("`--` is not accepted inside the send arguments")
+        if not token.startswith("-") or token == "-":
+            chats.append(token)
+            continue
+        match = re.fullmatch(r"--?([a-z][a-z0-9-]*)(?:=(.*))?", token, re.S)
+        name, value = (match.group(1), match.group(2)) if match else ("", None)
+        if name not in VALUE_FLAGS | BOOL_FLAGS:
+            raise SendUsageError(f"unknown send option {token.partition('=')[0]!r}")
+        if name in flags:
+            raise SendUsageError(f"--{name} is given twice")
+        if name in VALUE_FLAGS:
+            if value is None:
+                value = next(rest, None)
+            if value is None:
+                raise SendUsageError(f"--{name} needs a value")
+        elif value not in (None, "true", "1", "t"):
+            raise SendUsageError(f"--{name} takes no value (leave it out to turn it off)")
+        flags[name] = value or ""
+
+    if len(chats) != 1:
+        raise SendUsageError("give exactly one chat ID, and quote values that contain spaces")
+    chat_id = chats[0].removeprefix("id:")
+    if not FULL_ID.fullmatch(chat_id):
+        raise SendUsageError(
+            "send needs the full chat ID, not a name: run `lineq.py resolve NAME` first"
+        )
+    sources = [s for s in ("text", "stdin", "file", "image") if s in flags]
+    if len(sources) != 1:
+        raise SendUsageError("give exactly one of --text, --stdin, --file or --image")
+    source = sources[0]
+    if "mentions" in flags and source not in ("text", "stdin"):
+        raise SendUsageError("--mentions works only with --text or --stdin")
+    reply_to = flags.get("reply-to")
+    if reply_to is not None:
+        if source == "image":
+            raise SendUsageError("--image cannot be combined with --reply-to")
+        if not re.fullmatch(r"[0-9]{1,20}", reply_to) or not 0 < int(reply_to) < 2**64:
+            raise SendUsageError("--reply-to needs a numeric message ID")
+    timeout = flags.get("timeout")
+    if timeout is not None and not GO_DURATION.fullmatch(timeout):
+        raise SendUsageError("send --timeout needs a duration such as 30s or 2m")
+    return SendArgs(
+        chat_id=chat_id,
+        source=source,
+        value=None if source == "stdin" else flags[source],
+        reply_to=reply_to,
+        mentions=flags.get("mentions"),
+        timeout=timeout,
+        show_ids="show-ids" in flags,
+        require_e2ee="require-e2ee" in flags,
+    )
+
+
+# ---------------------------------------------------------------- content
+
+
+@dataclass(frozen=True)
+class SendRequest:
+    """Everything LINE will receive, read and checked once."""
+
+    args: SendArgs
+    kind: str  # "text" | "file" | "image"
+    text: str | None
+    attachment: attach.Attachment | None
+    mentions: tuple[dict[str, Any], ...]  # canonical: this is shown, hashed and sent
+    require_e2ee: bool
+
+
+def read_stdin_text() -> str:
+    """The message on stdin, byte for byte. Never waits for a human to type."""
+    if sys.stdin is None or sys.stdin.isatty():
+        raise SendUsageError("--stdin was given but no text was piped in")
+    data = sys.stdin.buffer.read(MAX_TEXT_UNITS * 4 + 1)
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        if len(data) > MAX_TEXT_UNITS * 4:  # cut inside a character
+            raise SendUsageError(_TOO_LONG) from exc
+        raise SendUsageError("the text on stdin is not valid UTF-8") from exc
+
+
+_TOO_LONG = f"the text is longer than {MAX_TEXT_UNITS} UTF-16 units (LINE's limit)"
+
+
+def _check_text(text: str) -> str:
+    try:
+        units = _units(text)
+    except UnicodeEncodeError as exc:
+        raise SendUsageError("the text is not valid Unicode") from exc
+    if not text.strip():
+        raise SendUsageError("the message text is empty")
+    if units > MAX_TEXT_UNITS:
+        raise SendUsageError(_TOO_LONG)
+    return text
+
+
+def _units(text: str) -> int:
+    return len(text.encode("utf-16-le")) // 2
+
+
+def _unique_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    if len({key for key, _ in pairs}) != len(pairs):
+        raise SendUsageError("--mentions repeats a key")
+    return dict(pairs)
+
+
+def parse_mentions(raw: str, text: str, chat_id: str) -> tuple[dict[str, Any], ...]:
+    """Checked and rebuilt spans in text order. Go would match keys loosely, so be exact here."""
+    try:
+        rows = json.loads(raw, object_pairs_hook=_unique_keys)
+    except (json.JSONDecodeError, RecursionError) as exc:
+        raise SendUsageError("--mentions is not valid JSON") from exc
+    if not isinstance(rows, list) or not 1 <= len(rows) <= MAX_MENTIONS:
+        raise SendUsageError(f"--mentions needs a list of 1 to {MAX_MENTIONS} objects")
+    offsets = _offsets(text)
+    out: list[dict[str, Any]] = []
+    for row in rows:
+        if not isinstance(row, dict) or set(row) - {"start", "end", "mid", "all"}:
+            raise SendUsageError("each mention has only the keys start, end and mid or all")
+        start, end, mid, everyone = (row.get(k) for k in ("start", "end", "mid", "all"))
+        if type(start) is not int or type(end) is not int or start >= end:
+            raise SendUsageError("a mention needs whole numbers with start < end")
+        if start not in offsets or end not in offsets:
+            raise SendUsageError("a mention lies outside the text or splits a character")
+        if everyone is not None and type(everyone) is not bool:
+            raise SendUsageError("`all` in a mention must be true")
+        if everyone:
+            if mid is not None:
+                raise SendUsageError("a mention has either mid or all, not both")
+            if chat_id[0] in "uU":
+                raise SendUsageError("mentioning everyone needs a group or room")
+            out.append({"start": start, "end": end, "all": True})
+        elif isinstance(mid, str) and USER_MID.fullmatch(mid):
+            out.append({"start": start, "end": end, "mid": mid})
+        else:
+            raise SendUsageError("a mention needs a full user ID in mid, or all: true")
+    out.sort(key=lambda m: m["start"])
+    if any(a["end"] > b["start"] for a, b in zip(out, out[1:], strict=False)):
+        raise SendUsageError("mentions overlap")
+    return tuple(out)
+
+
+def _offsets(text: str) -> dict[int, int]:
+    """UTF-16 offset of every character boundary -> index in the Python string."""
+    out, units = {0: 0}, 0
+    for index, char in enumerate(text, 1):
+        units += 2 if ord(char) > 0xFFFF else 1
+        out[units] = index
+    return out
+
+
+def load_request(
+    args: SendArgs, config: Config, *, config_error: str | None, allow_non_e2ee: bool
+) -> SendRequest:
+    """Read the text or file. Raises SendUsageError or attach.AttachmentError; calls no `line`."""
+    text: str | None = None
+    attachment: attach.Attachment | None = None
+    mentions: tuple[dict[str, Any], ...] = ()
+    if args.source in ("text", "stdin"):
+        text = _check_text(read_stdin_text() if args.source == "stdin" else args.value or "")
+        if args.mentions is not None:
+            mentions = parse_mentions(args.mentions, text, args.chat_id)
+    else:
+        attachment = attach.inspect(args.value or "", config, config_error=config_error)
+        name = attachment.name
+        if "\\" in name or any(unicodedata.category(c) in ("Cc", "Cs") for c in name):
+            raise SendUsageError("`line` refuses this file name (control characters or backslash)")
+    return SendRequest(
+        args=args,
+        kind="text" if text is not None else args.source,
+        text=text,
+        attachment=attachment,
+        mentions=mentions,
+        require_e2ee=args.require_e2ee or not allow_non_e2ee,
+    )
+
+
+# ---------------------------------------------------------------- plan
+
+
+def _plan(request: SendRequest, nonce: str) -> str:
+    file = request.attachment
+    payload = {
+        "v": 1,
+        "op": "send",
+        "nonce": nonce,
+        "chat_id": request.args.chat_id,
+        "kind": request.kind,
+        "text": request.text,
+        "attachment": file and {"name": file.name, "size": file.size, "sha256": file.sha256},
+        "reply_to": request.args.reply_to,
+        "mentions": list(request.mentions),
+        "require_e2ee": request.require_e2ee,
+    }
+    return f"{nonce}-{plan_digest(payload)}"
+
+
+def new_plan(request: SendRequest) -> str:
+    """A fresh plan. The nonce makes every dry run's plan different, so the user can approve the
+    same text twice while one approval still works only once."""
+    return _plan(request, secrets.token_hex(4))
+
+
+def plan_matches(request: SendRequest, plan: str) -> bool:
+    match = PLAN.fullmatch(plan)
+    return bool(match) and _plan(request, match.group(1)) == plan
+
+
+def used_plans_dir() -> Path:
+    return default_archive_dir().parent / "used-plans"
+
+
+def claim_plan(plan: str) -> bool:
+    """Mark a matching plan as used; False when it already was. OSError: it could not be recorded.
+
+    One tiny file per attempted send, named after the plan and holding only the time. Nothing here
+    deletes them: a removed marker would make its plan valid again.
+    """
+    folder = used_plans_dir()
+    folder.mkdir(parents=True, exist_ok=True)
+    try:
+        fd = os.open(folder / plan, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    except FileExistsError:
+        return False
+    with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        handle.write(time.strftime("%Y-%m-%dT%H:%M:%SZ\n", time.gmtime()))
+        handle.flush()
+        os.fsync(handle.fileno())
+    return True
+
+
+def send_argv(request: SendRequest, file: Path | None) -> list[str]:
+    """The rebuilt ``line`` arguments (text goes through stdin), without the E2EE policy."""
+    args = request.args
+    argv = ["send", args.chat_id]
+    argv += ["--stdin"] if file is None else [f"--{request.kind}", str(file)]
+    if args.reply_to is not None:
+        argv += ["--reply-to", args.reply_to]
+    if request.mentions:
+        argv += ["--mentions", json.dumps(request.mentions, separators=(",", ":"))]
+    if args.timeout is not None:
+        argv += ["--timeout", args.timeout]
+    if args.show_ids:
+        argv.append("--show-ids")
+    return [*argv, "--json"]
+
+
+# ---------------------------------------------------------------- lookups for the preview
+
+
+@dataclass
+class _Archive:
+    """What the local archive knows about one chat. Problems become warnings, never silence."""
+
+    name: str | None = None
+    names: dict[str, str] = field(default_factory=dict)
+    records: list[dict[str, Any]] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)
+
+
+def _read_archive(chat_id: str, config: Config, *, with_messages: bool) -> _Archive:
+    out = _Archive()
+    root = config.archive_root
+    try:
+        with os.scandir(root):  # find_chat_dirs() reports an unreadable root as "no folders"
+            pass
+    except FileNotFoundError:
+        if config.archive_source != "default":
+            out.warnings.append(f"the archive folder {root} does not exist (is the disk mounted?)")
+        return out
+    except OSError as exc:
+        out.warnings.append(f"the local archive could not be read ({exc.strerror or exc})")
+        return out
+    out.names = names.name_map(names.load_cache(root))
+    try:
+        folder = store.find_chat_dir(root, chat_id)
+        if folder is None:
+            return out
+        out.name = store.folder_label(folder, chat_id)
+        try:
+            state = json.loads((folder / store.STATE_NAME).read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            state = {}
+        if not isinstance(state, dict):
+            raise ValueError("state.json is not an object")
+        if isinstance(state.get("name"), str) and state["name"].strip():
+            out.name = state["name"].strip()
+        out.names = names.with_former_self(out.names, state)
+        if isinstance(state.get("self_mid"), str):
+            out.names[state["self_mid"]] = "Me"
+        if with_messages:
+            out.records, problems = store.read_jsonl(folder / store.JSONL_NAME)
+            out.warnings += problems
+    except (OSError, ValueError) as exc:
+        out.warnings.append(f"this chat's local archive could not be read completely ({exc})")
+    return out
+
+
+def _error(result: runner.LineResult) -> dict[str, Any]:
+    if result.error:
+        return result.error.to_dict()
+    return {"kind": "bad_output", "message": "`line` returned no usable answer", "retryable": False}
+
+
+def _lookup_chat(
+    chat_id: str, config: Config
+) -> tuple[str | None, dict[str, str], dict[str, Any] | None]:
+    """``(chat name, member names, error)`` from one read. No name and no error: LINE has none."""
+    if chat_id[0] in "uU":
+        result = runner.run_line(["contacts", "--mid", chat_id, "--json"], config=config)
+        rows = result.data if isinstance(result.data, list) else []
+        row = next((r for r in rows if isinstance(r, dict) and r.get("mid") == chat_id), None)
+        if not result.ok or row is None:
+            return None, {}, _error(result)
+        if result.partial or row.get("status") == "unavailable":
+            return None, {}, None
+        name = names.effective_name(row)
+        return (name, {chat_id: name}, None) if name else (None, {}, None)
+    result = runner.run_line(["members", chat_id, "--json"], config=config)
+    data = result.data if isinstance(result.data, dict) else {}
+    chat = data.get("chat")
+    if not result.ok or not isinstance(chat, dict) or chat.get("id") != chat_id:
+        return None, {}, _error(result)
+    rows = data.get("members")
+    members = {
+        r["mid"]: r["name"]
+        for r in (rows if isinstance(rows, list) else [])
+        if isinstance(r, dict) and isinstance(r.get("mid"), str) and isinstance(r.get("name"), str)
+    }
+    name = chat.get("name")
+    return (name.strip() or None) if isinstance(name, str) else None, members, None
+
+
+def _lookup_reply(
+    request: SendRequest, archive: _Archive, known: dict[str, str], config: Config
+) -> dict[str, Any]:
+    from thread import _brief  # same folder; imported late like lineq above
+
+    target = request.args.reply_to
+    out: dict[str, Any] = dict.fromkeys(("source", "time", "sender", "first_line"))
+    out = {"id": target, "status": "not_found", **out}
+    source, rows = "archive", archive.records
+    if not any(r["id"] == target for r in rows):
+        result = runner.run_line(
+            ["messages", request.args.chat_id, "--limit", str(REPLY_WINDOW), "--json"],
+            config=config,
+        )
+        if not result.ok or not isinstance(result.data, list):
+            return {**out, "status": "lookup_failed", "error": _error(result)}
+        source, rows = "line", [r for r in result.data if isinstance(r, dict)]
+    record = next((r for r in rows if r.get("id") == target), None)
+    if record is None:
+        return out
+    brief = _brief(record, known)
+    line = brief["first_line"]
+    if len(line) > FIRST_LINE_LIMIT:
+        line = line[:FIRST_LINE_LIMIT] + "..."
+    return {**out, **brief, "first_line": line, "status": "found", "source": source}
+
+
+# ---------------------------------------------------------------- preview
+
+
+def _hidden(char: str) -> bool:
+    """Invisible or layout-changing. Not the zero-width joiner: emoji are built with it."""
+    if char in "\n\t\u200d":
+        return False
+    return unicodedata.category(char) in ("Cc", "Cf", "Zl", "Zp")
+
+
+def _code(char: str) -> str:
+    return f"U+{ord(char):04X}"
+
+
+def visible(text: str, *, one_line: bool = False) -> str:
+    """``text`` with hidden characters spelled out, so it cannot rearrange or fake the preview."""
+    return "".join(f"<{_code(c)}>" if _hidden(c) or (one_line and c in "\n\t") else c for c in text)
+
+
+def _text_facts(text: str) -> dict[str, Any]:
+    hidden: dict[str, int] = {}
+    for char in filter(_hidden, text):
+        hidden[_code(char)] = hidden.get(_code(char), 0) + 1
+    return {
+        "content": text,
+        "bytes": len(text.encode("utf-8")),
+        "utf16_units": _units(text),
+        "lines": len(text.rstrip("\n").split("\n")),
+        "trailing_newline": text.endswith("\n"),
+        "hidden_characters": [{"code": c, "count": n} for c, n in hidden.items()],
+    }
+
+
+@dataclass
+class Preview:
+    data: dict[str, Any] | None  # None: no plan may be issued, see `error`
+    warnings: list[str]
+    error: dict[str, Any] | None = None
+
+
+def build_preview(request: SendRequest, config: Config) -> Preview:
+    """Look up names (reads only) and describe exactly what would be sent, and to whom."""
+    from lineq import id_kind
+
+    args = request.args
+    warnings: list[str] = []
+    name, members, error = _lookup_chat(args.chat_id, config)
+    kind = error["kind"] if error else ""
+    if kind in FATAL_KINDS or kind.startswith("storage_"):
+        return Preview(None, warnings, error)
+    unnamed = {m["mid"] for m in request.mentions if "mid" in m} - set(members)
+    needs_archive = name is None or unnamed or args.reply_to is not None
+    archive = (
+        _read_archive(args.chat_id, config, with_messages=args.reply_to is not None)
+        if needs_archive
+        else _Archive()
+    )
+    warnings += archive.warnings
+
+    chat: dict[str, Any] = {
+        "id": args.chat_id,
+        "type": id_kind(args.chat_id),
+        "name": name,
+        "name_status": "resolved" if name else "lookup_failed" if error else "not_found",
+        "name_source": "line" if name else None,
+    }
+    if name is None:
+        if error:
+            chat["error"] = error
+        if archive.name:
+            chat.update(name=archive.name, name_source="archive")
+            warnings.append(
+                "LINE did not confirm the chat's name; the name shown is from the local archive"
+            )
+        elif kind in TRANSIENT_KINDS:
+            return Preview(
+                None,
+                warnings,
+                {
+                    "kind": "chat_name_unavailable",
+                    "message": f"The chat's name could not be looked up right now ({kind}) and no "
+                    "name for it is in the local archive, so nobody could check the recipient. No "
+                    "plan was issued and nothing was sent. Run the same dry run again shortly.",
+                    "retryable": True,
+                    "cause": error,
+                },
+            )
+        else:
+            warnings.append(
+                "the chat's name could not be verified: the user must recognise the full chat ID"
+            )
+
+    known = {**archive.names, **members}
+    reply = None
+    if args.reply_to is not None:
+        reply = _lookup_reply(request, archive, known, config)
+        if reply["status"] == "not_found":
+            warnings.append(
+                f"the message to reply to is neither in the local archive nor in the latest "
+                f"{REPLY_WINDOW} messages; `line` checks it before sending"
+            )
+        elif reply["status"] == "lookup_failed":
+            warnings.append("the message to reply to could not be looked up")
+
+    mentions = []
+    for span in request.mentions:
+        offsets, mid = _offsets(request.text or ""), span.get("mid")
+        who = known.get(mid or "") or None
+        mentions.append(
+            {
+                "start": span["start"],
+                "end": span["end"],
+                "text": (request.text or "")[offsets[span["start"]] : offsets[span["end"]]],
+                "mid": mid,
+                "all": "all" in span,
+                "name": who,
+                "name_source": ("line" if mid in members else "archive") if who else None,
+            }
+        )
+        if mid and not who:
+            warnings.append(f"the name of the mentioned user {mid} could not be verified")
+
+    attachment = None
+    if request.attachment:
+        attachment = request.attachment.to_dict()
+        if request.kind == "image":
+            attachment["note"] = IMAGE_NOTE
+    data = {
+        "chat": chat,
+        "kind": request.kind,
+        "text": _text_facts(request.text) if request.text is not None else None,
+        "attachment": attachment,
+        "reply_to": reply,
+        "mentions": mentions,
+        "require_e2ee": request.require_e2ee,
+    }
+    data["display"] = render_display(data)
+    return Preview(data, warnings)
+
+
+def render_display(data: dict[str, Any]) -> str:
+    """The block to show the human unchanged."""
+
+    def label(name: str | None, source: str | None) -> str:
+        if not name:
+            return ""
+        return visible(name, one_line=True) + (" (from local archive)" if source != "line" else "")
+
+    chat = data["chat"]
+    to = label(chat["name"], chat["name_source"])
+    if chat["name_status"] != "resolved":
+        to = " - ".join(filter(None, [to, f"NAME NOT VERIFIED ({chat['name_status']})"]))
+    out = [f"To:         {to}", f"Type:       {chat['type']}", f"ID:         {chat['id']}"]
+    out.append(
+        "Encryption: end-to-end required (nothing is sent without it)"
+        if data["require_e2ee"]
+        else "Encryption: NOT required - LINE can read this message if the chat has no end-to-end "
+        "encryption"
+    )
+    reply = data["reply_to"]
+    if reply:
+        if reply["status"] == "found":
+            quoted = visible(f"{reply['sender']}: {reply['first_line']}", one_line=True)
+            out.append(f"Reply to:   {reply['time']} {quoted} (message {reply['id']})")
+        else:
+            out.append(f"Reply to:   message {reply['id']} - NOT VERIFIED ({reply['status']})")
+    for mention in data["mentions"]:
+        who = "everyone in the chat"
+        if not mention["all"]:
+            name = label(mention["name"], mention["name_source"]) or "NAME NOT VERIFIED"
+            who = f"{name} ({mention['mid']})"
+        out.append(f"Mentions:   {visible(mention['text'], one_line=True)} -> {who}")
+    file = data["attachment"]
+    if file:
+        out += [
+            f"Attachment: {visible(file['path'], one_line=True)}",
+            f"Sent as:    {data['kind']}, {file['bytes']} bytes",
+            f"SHA-256:    {file['sha256']}",
+        ]
+        if file.get("note"):
+            out.append(f"Note:       {file['note']}")
+    text = data["text"]
+    if text:
+        if text["hidden_characters"]:
+            listed = ", ".join(f"{h['code']} x{h['count']}" for h in text["hidden_characters"])
+            out.append(f"Hidden:     {listed} (shown below as <U+...>)")
+        out.append(f"Text:       {text['lines']} line(s), {text['utf16_units']} UTF-16 units")
+        body = text["content"].rstrip("\n")
+        newlines = len(text["content"]) - len(body)
+        out += ["-----", visible(body), *["⏎ (trailing newline)"] * newlines, "-----"]
+    return "\n".join(out)

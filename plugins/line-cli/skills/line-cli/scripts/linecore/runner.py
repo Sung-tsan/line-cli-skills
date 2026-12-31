@@ -382,8 +382,8 @@ _STDERR_RULES: tuple[tuple[str, str, bool, str | None], ...] = (
         "encryption_required",
         False,
         "Nothing was sent: this chat has no end-to-end encryption (Letter Sealing), so LINE could "
-        "read the message. Tell the user; resend without --require-e2ee only if they explicitly "
-        "accept that.",
+        "read the message. Tell the user. Only after an explicit yes to exactly that, start over "
+        "with --allow-non-e2ee: a new dry run, preview and plan, and a yes to that preview.",
     ),
     (
         "not found in available history",

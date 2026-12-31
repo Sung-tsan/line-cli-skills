@@ -226,6 +226,12 @@ line send CHAT --image PATH [--require-e2ee] [--json]
 
 All forms also take `--show-ids` and `--timeout DURATION`.
 
+Through the skill a send is two runs of the same command: `lineq.py run -- send CHAT_ID ...` (dry run:
+`preview` and `plan`, exit 3) and, after the user's yes, `lineq.py run --yes --plan PLAN -- send
+CHAT_ID ...`. lineq accepts only the options listed here, needs the full chat ID (no name), and
+rebuilds the command: text always goes through stdin and `--json` is always on
+([safety.md](safety.md), "Single sends: preview and plan").
+
 - Exactly one of `--text`, `--stdin`, `--file`, `--image` is required non-interactively
   (messages.go:70-87). Remote mutation.
 - `--text` (string): non-empty, valid UTF-8, at most 10,000 UTF-16 units (client.go:18, 29-40).
@@ -258,7 +264,8 @@ All forms also take `--show-ids` and `--timeout DURATION`.
   encrypted text, as in LINE for Chrome (docs/CLI.md "List group members and mention someone").
 - `--require-e2ee` (bool, v0.5.0): send only with Letter Sealing; otherwise fail with
   `encryption_required` before any remote action. **The skill passes it by default** (`lineq.py run
-  -- send`, `broadcast.py`); `--allow-non-e2ee` on those scripts drops it.
+  -- send`, `broadcast.py`); `--allow-non-e2ee` on those scripts drops it and needs its own dry run
+  and plan.
 - `--show-ids` (bool): human output adds `ID: <id>` and a group-key note
   (messages.go:183-195).
 - `--json` (bool): see json-schema.md (`send`).
@@ -484,7 +491,8 @@ line update [--check] [--json]
    Names must be unique and exact. Duplicate or unknown names exit 1 with a message that lists up
    to five similar names with full IDs.
 3. `send`: use `--stdin` for multi-line text, or `--text` for short messages. Remember that
-   `--stdin` keeps the trailing newline.
+   `--stdin` keeps the trailing newline. Always go through `lineq.py`: dry run, preview, yes, then
+   `--yes --plan PLAN`.
 4. `download`: always pass `--output PATH` (new path) or `--output -` piped to a consumer with
    `set -o pipefail`. Do not use shell `>` redirection to a file that may already exist.
 5. `watch`: consumers must deduplicate by `revision` (docs/CLI.md:329-330).

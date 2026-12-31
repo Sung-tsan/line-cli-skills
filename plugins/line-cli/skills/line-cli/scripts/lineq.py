@@ -5,13 +5,17 @@ Subcommands
   resolve NAME            Turn a chat/contact name into a full ID (or a candidate list).
   run [opts] -- LINE_ARGS Run `line LINE_ARGS` and return {ok, exit_code, data, error}.
 
+`run -- send ...` never sends: it is a dry run that prints a `preview` for the user and a single-use
+`plan`. The same command with `run --yes --plan HASH` sends once, and only if nothing changed.
+
 Exit codes
   0  success (resolve: both searches succeeded with exactly one exact or substring match;
      run: line succeeded or partial result)
-  1  `line` failed or could not be run (see "error")
+  1  `line` failed or could not be run (see "error"); send: no plan could be issued
   2  usage error
   3  needs a decision: resolve found several/inexact matches or its lookup was incomplete (a
-     search failed, so nothing is picked), or run needs --yes
+     search failed, so nothing is picked), or run needs --yes; send: the dry run is waiting for
+     the user, or the plan does not match or was already used (nothing sent)
   4  resolve: nothing matched
 """
 
@@ -29,8 +33,8 @@ if sys.version_info < (3, 11):  # noqa: UP036 - friendly message instead of an I
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from linecore import chatlist, runner  # noqa: E402
-from linecore.config import load_config_safe  # noqa: E402
+from linecore import attach, chatlist, runner, sendplan  # noqa: E402
+from linecore.config import Config, load_config_safe  # noqa: E402
 
 EXIT_OK, EXIT_FAIL, EXIT_USAGE, EXIT_DECIDE, EXIT_NOT_FOUND = 0, 1, 2, 3, 4
 
@@ -310,7 +314,7 @@ def _guard(line_args: list[str], yes: bool) -> dict[str, Any] | None:
     if runner.is_mutation(line_args) and not yes:
         return {
             "kind": "confirmation_required",
-            "message": "this command changes state (send/read/react/unsend/invites accept|reject/"
+            "message": "this command changes state (read/react/unsend/invites accept|reject/"
             "contacts block|unblock/logout/update/auth migrate); ask the user, then rerun with "
             "--yes",
             "retryable": False,
@@ -355,10 +359,18 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument(
         "--stdin",
         action="store_true",
-        help="forward this process's stdin to line (for `send --stdin`)",
+        help="forward this process's stdin to line (`send --stdin` does it by itself)",
     )
     run.add_argument(
-        "--yes", action="store_true", help="the user has approved this state-changing command"
+        "--yes",
+        action="store_true",
+        help="the user has approved this state-changing command (send also needs --plan)",
+    )
+    run.add_argument(
+        "--plan",
+        metavar="HASH",
+        help="send only: `plan` value from the dry run; REQUIRED with --yes, works once, refused "
+        "if anything changed",
     )
     run.add_argument(
         "--allow-non-e2ee",
@@ -376,6 +388,144 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+# On top of broadcast.NOTHING_SENT: refused by `line` before its send request, or never started.
+SEND_NEVER_STARTED = {"read_only", "exec_failed", "message_not_found", "lookup_incomplete"}
+
+
+def _refuse_send(error: dict[str, Any], code: int, **extra: Any) -> int:
+    runner.emit(
+        {
+            "ok": False,
+            "exit_code": None,
+            "data": None,
+            "error": {**error, "retryable": error.get("retryable", False)},
+            "sent": False,
+            **extra,
+        }
+    )
+    return code
+
+
+def run_send(
+    args: argparse.Namespace, line_args: list[str], config: Config, config_error: str | None
+) -> int:
+    """The only way lineq sends: dry run (preview and plan), then one approved, matching attempt."""
+    if args.yes and not args.plan:
+        return _refuse_send(
+            {
+                "kind": "usage",
+                "message": "send with --yes needs --plan HASH: run the same command without --yes "
+                "first, show the user preview.display, and after an explicit yes pass its `plan`",
+            },
+            EXIT_USAGE,
+        )
+    if args.plan is not None and not args.yes:
+        return _refuse_send(
+            {"kind": "usage", "message": "--plan needs --yes; leave both out for a new dry run"},
+            EXIT_USAGE,
+        )
+    try:
+        parsed = sendplan.parse_send_args(line_args)
+        if args.stdin and parsed.source != "stdin":
+            raise sendplan.SendUsageError("lineq's --stdin needs `--stdin` in the send arguments")
+        if parsed.source in ("file", "image"):  # an ignored key may have been meant to restrict it
+            for warning in config.warnings:
+                runner.log(f"warning: {warning}")
+        request = sendplan.load_request(
+            parsed, config, config_error=config_error, allow_non_e2ee=args.allow_non_e2ee
+        )
+    except sendplan.SendUsageError as exc:
+        return _refuse_send({"kind": "usage", "message": str(exc)}, EXIT_USAGE)
+    except attach.AttachmentError as exc:
+        return _refuse_send(exc.to_dict(), EXIT_USAGE)
+
+    if not args.yes:
+        preview = sendplan.build_preview(request, config)
+        warnings = ([config_error] if config_error else []) + preview.warnings
+        if preview.data is None:
+            return _refuse_send(
+                preview.error or {"kind": "error"}, EXIT_FAIL, mode="dry_run", warnings=warnings
+            )
+        plan = sendplan.new_plan(request)
+        return _refuse_send(
+            {
+                "kind": "confirmation_required",
+                "message": "Dry run: nothing was sent. Show the user preview.display unchanged and "
+                "any warnings. Only after an explicit yes to exactly that, run the same command "
+                f"with `run --yes --plan {plan}`. The plan works for one attempt.",
+            },
+            EXIT_DECIDE,
+            mode="dry_run",
+            preview=preview.data,
+            plan=plan,
+            warnings=warnings,
+        )
+
+    if not sendplan.plan_matches(request, args.plan):
+        return _refuse_send(
+            {
+                "kind": "plan_mismatch",
+                "message": "The chat, the content or an option differs from the approved dry run, "
+                "so nothing was sent. Run a new dry run, show the user the new preview and ask "
+                "again.",
+            },
+            EXIT_DECIDE,
+            given_plan=args.plan,
+        )
+    if request.attachment is None:
+        return _send_once(args, request, None, config)
+    try:
+        with attach.staged(request.attachment) as copy:
+            return _send_once(args, request, copy, config)
+    except attach.AttachmentError as exc:  # the copy was not written: the plan is still unused
+        return _refuse_send(exc.to_dict(), EXIT_FAIL)
+
+
+def _send_once(
+    args: argparse.Namespace, request: sendplan.SendRequest, file: Path | None, config: Config
+) -> int:
+    from broadcast import NOTHING_SENT  # same folder; broadcast imports lineq late as well
+
+    try:
+        claimed = sendplan.claim_plan(args.plan)
+    except OSError as exc:
+        return _refuse_send(
+            {
+                "kind": "plan_not_recorded",
+                "message": f"The plan could not be marked as used ({exc}), so nothing was sent. "
+                f"Check that {sendplan.used_plans_dir()} is writable, then start with a new dry "
+                "run.",
+            },
+            EXIT_FAIL,
+        )
+    if not claimed:
+        return _refuse_send(
+            {
+                "kind": "plan_used",
+                "message": "This plan was already used for a send attempt, so nothing was sent "
+                "this time. The earlier attempt may have been delivered: read the chat's latest "
+                "messages first. Sending again needs a new dry run and a new yes.",
+            },
+            EXIT_DECIDE,
+            given_plan=args.plan,
+        )
+    argv = with_e2ee_policy(
+        sendplan.send_argv(request, file), allow_non_e2ee=not request.require_e2ee
+    )
+    result = runner.run_line(argv, stdin_text=request.text, timeout=args.timeout, config=config)
+    payload = {**result.to_dict(), "plan": args.plan}
+    if not result.ok:
+        kind = result.error.kind if result.error else "error"
+        payload["may_have_been_delivered"] = kind not in NOTHING_SENT | SEND_NEVER_STARTED
+        payload["message"] = (
+            "The send failed and was not retried. This plan is used up: another attempt needs a "
+            "new dry run and a new yes, after checking the chat's latest messages if "
+            "may_have_been_delivered is true."
+        )
+    runner.emit(payload)
+    return EXIT_OK if result.ok else EXIT_FAIL
+
+
 def main(argv: list[str] | None = None) -> int:
     runner.configure_stdio()
     args = build_parser().parse_args(argv)
@@ -391,18 +541,16 @@ def main(argv: list[str] | None = None) -> int:
     line_args = list(args.line_args)
     if line_args and line_args[0] == "--":
         line_args = line_args[1:]
+    if runner.split_global(line_args)[1][:1] == ["send"]:
+        return run_send(args, line_args, config, config_error)
     problem = _guard(line_args, args.yes)
+    if args.plan is not None and not problem:
+        problem = {"kind": "usage", "message": "--plan is only for send", "retryable": False}
     if problem:
         runner.emit({"ok": False, "exit_code": None, "data": None, "error": problem})
         return EXIT_DECIDE if problem["kind"] == "confirmation_required" else EXIT_USAGE
 
-    line_args = with_e2ee_policy(line_args, allow_non_e2ee=args.allow_non_e2ee)
-
-    # `send --stdin` reads its text from stdin; forward ours even when lineq's own flag was omitted
-    forward_stdin = args.stdin or ("--stdin" in line_args and not sys.stdin.isatty())
-    stdin_text = (
-        sys.stdin.buffer.read().decode("utf-8", errors="replace") if forward_stdin else None
-    )
+    stdin_text = sys.stdin.buffer.read().decode("utf-8", errors="replace") if args.stdin else None
     result = runner.run_line(
         line_args,
         stdin_text=stdin_text,

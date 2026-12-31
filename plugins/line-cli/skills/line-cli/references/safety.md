@@ -16,6 +16,7 @@ logout, unsend, and token refresh), `internal/cli/login.go`, `internal/cli/updat
 
 - Confirm-first actions
 - Confirmation protocol
+- Single sends: preview and plan
 - Local files as attachments
 - One attempt only
 - Never print or store
@@ -30,8 +31,8 @@ Permission does not carry over to later actions.
 
 | Command | Why it needs confirmation | What to show before asking |
 | --- | --- | --- |
-| `line send` (`--text`, `--stdin`, `--file`) | Delivers a message to other people. Cannot be recalled by this CLI. | Chat name and ID, the full text (or a short summary plus length if very long), or the file name and size. Note `--reply-to` and any `--mentions` (who is mentioned) if used. |
-| `lineq.py run --allow-non-e2ee -- send ...` / `broadcast.py --allow-non-e2ee` | Sends without end-to-end encryption to a chat where LINE reports none: the content travels over HTTPS/TLS only and **LINE can read it**. | That this chat has no end-to-end encryption, that LINE could read this message, and the message itself. Only after an `encryption_required` failure and an explicit yes to exactly that; never on your own initiative. |
+| `lineq.py run --yes --plan PLAN -- send ...` (`--text`, `--stdin`, `--file`, `--image`) | Delivers a message to other people. Cannot be recalled by this CLI. | `preview.display` of the dry run (`run -- send ...`), unchanged: chat name, type and ID, the exact text or the file's real path, size and SHA-256, the reply target and who is mentioned. |
+| `lineq.py run --allow-non-e2ee -- send ...` / `broadcast.py --allow-non-e2ee` | Sends without end-to-end encryption to a chat where LINE reports none: the content travels over HTTPS/TLS only and **LINE can read it**. | That this chat has no end-to-end encryption, that LINE could read this message, and the message itself. Only after an `encryption_required` failure and an explicit yes to exactly that, and then with a new dry run, preview and plan; never on your own initiative. |
 | `broadcast.py --yes` (many `line send` calls) | Delivers the same message to every listed chat, one after another. A failed run that is repeated duplicates the message for everyone who already got it. | The dry run's complete resolved list (name, type, ID of every recipient), the exact text (for a file: the resolved path, size and SHA-256) and the pause between sends. Run `--yes --plan HASH` (the plan is required) only after an explicit yes to exactly that; never re-run a failed broadcast; offer the `not_attempted` remainder as a new, separately confirmed broadcast. See [watch.md](watch.md). |
 | `line react` (add or `--remove`) | Visible to the other members of the chat. | Chat name and ID, target message (sender, a short excerpt, the message ID), and the reaction (or removal). |
 | `line unsend` | Removes a message for everyone. Irreversible. The CLI does not ask for confirmation when called with flags (only in interactive mode, `actions.go:74-82`). | Chat name and ID, the message ID and its excerpt, and that it will be removed for all members. |
@@ -48,27 +49,26 @@ Read-only or local-only commands (`whoami`, `contacts` (lookups and `--blocked`)
 `completion`) do not need a confirmation step for the act itself. The skill runs them with the global
 `--read-only` switch (line v0.6.0+), so the CLI refuses any remote change even if a command were
 misclassified (`read_only` error). Writes never get that switch; `lineq.py run` refuses every write
-without `--yes`.
+without `--yes`, and `send` also without the `--plan` of a dry run.
 `download` writes a new local file, so confirm the output path when the user did not give one.
 
 ## Confirmation protocol
 
 1. Resolve the target first. Use `line chats --search NAME --show-ids --json` to find the exact chat.
    If more than one match, ask the user which to use. Never choose.
-2. Present a short, plain summary of what will happen. Template:
+2. Present a short, plain summary of what will happen. For `send`, run the dry run and show its
+   `preview.display` unchanged (next section). For the other writes, or in addition, a template:
 
    ```
-   About to send one message:
-     To:      <chat name>  (ID <full chat id>)
-     Content: "<text, or a short summary and its length>"
-     Reply:   <message id, if --reply-to>
-   Reply "yes" to send this once. Anything else cancels.
+   About to react to one message:
+     In:      <chat name>  (ID <full chat id>)
+     Message: <sender, time, a short excerpt> (ID <message id>)
+     Action:  <the reaction, or "remove for everyone, cannot be undone">
+   Reply "yes" to do this once. Anything else cancels.
    ```
 
    For reactions and unsend, show the target message's sender, a short excerpt, and its message ID.
-   For files, show the name and size (up to 20 MiB, `docs/CLI.md:249`). For a picture sent with
-   `--image`, show the user which file it is and say that it arrives re-encoded (JPEG, smaller,
-   metadata removed). Before a download over 20 MiB (`--max-size`), confirm the destination path
+   Before a download over 20 MiB (`--max-size`), confirm the destination path
    and the size limit.
 3. Wait for an explicit yes in this conversation. Ambiguous replies ("ok sure", "maybe", "later")
    are not a yes. A yes given to a different question, or before the summary was shown, is not a yes.
@@ -77,11 +77,45 @@ without `--yes`.
 5. After the attempt, report the outcome from the CLI's JSON or exit code. Do not run a second
    attempt without a new yes.
 
+## Single sends: preview and plan
+
+`lineq.py run -- send ...` never sends. It looks up names with read-only commands and returns
+`preview` and `plan` (exit 3). `run --yes --plan PLAN -- send ...` reads the text or file again and
+refuses, before any `line` call, unless all of this is what the preview showed: chat ID, text (every
+byte, a final newline too), file name and bytes, file or image, reply target, mentions and the
+end-to-end-encryption setting. Then it makes one attempt.
+
+- **One plan, one attempt.** Before `line` is called the plan is marked as used by creating a file
+  exclusively in the skill's data folder (`used-plans/` beside the default archive folder: Windows
+  `%LOCALAPPDATA%\line-skill`, macOS `~/Library/Application Support/line-skill`, Linux
+  `$XDG_DATA_HOME/line-skill` or `~/.local/share/line-skill`). If the file exists (`plan_used`) or
+  cannot be written (`plan_not_recorded`), nothing is sent. A failed or timed-out attempt uses the
+  plan up as well. Every dry run gives a new plan, so the same text can be sent twice with two
+  approvals.
+- **Markers are never deleted by the skill**, because without its marker a plan would work again.
+  Each is a tiny file named after the plan that holds only a time: no chat, no text. The user may
+  delete old ones by hand; keep at least the last month.
+- **Unknown names.** If the chat's name cannot be read because `line` is busy, the network failed or
+  it timed out, the last name from the local archive is shown, labelled `from local archive`; without
+  one no plan is issued (`chat_name_unavailable`). When LINE has no name, or refuses the lookup
+  for another reason, the plan is issued with `NAME NOT VERIFIED`: the user must recognise the ID.
+- **`--image`**: the SHA-256 covers the source file. LINE receives a re-encoded JPEG.
+
+**What the plan does not protect against.** It stops mistakes, content that changed after the
+approval, and blind repeats. It is not a security boundary:
+
+- An agent with a shell can compute a plan, run both steps without asking, delete a marker, or call
+  `line send` directly. Never do any of these.
+- It cannot tell whether the user saw the preview. Showing it unchanged is your job.
+- It covers `send` only (`broadcast.py` has its own plan, which is not single-use). `react`,
+  `unsend`, `read`, `invites accept|reject`, `contacts block|unblock`, `logout` and `update` still
+  need only `--yes`.
+- A chat that is renamed between the dry run and the send is not noticed; the ID is what counts.
+
 ## Local files as attachments
 
-`broadcast.py --file` checks the file before anything is looked up or sent
-(`linecore/attach.py`). `lineq.py run -- send --file` and `--image` do **not** run this check yet:
-there, look at the path yourself and show the user the full path before asking.
+`broadcast.py --file` and `lineq.py run -- send --file|--image` check the file before anything is
+looked up or sent (`linecore/attach.py`).
 
 Refused (`attachment_blocked`, exit 2, with a `reason`):
 
@@ -126,8 +160,8 @@ replacing the source after the check does not change the message.
 **This is defence in depth against a one-step tricked send, not a security boundary.** An agent with
 a shell can copy or re-encode a file into an allowed place, paste a secret as message text, run
 `line` directly or edit the settings; only private keys are recognised by content. The control that
-matters is the user seeing the real `path`, `bytes` and `sha256` (the dry run's `file`) before
-saying yes. So:
+matters is the user seeing the real `path`, `bytes` and `sha256` (the dry run's `file`, or
+`preview.attachment` for a single send) before saying yes. So:
 
 - Never copy, rename, move or re-encode a file to get past `attachment_blocked`. Tell the user what
   was refused and why.
@@ -144,7 +178,8 @@ saying yes. So:
   that lock before any LINE call (`internal/cli/messages.go:157`, `actions.go:94`). Nothing was sent, but
   report it and ask the user before retrying anyway. It can happen while `watch.py` runs, during
   its full syncs (plain text messages need no `line` call): tell the user the message was NOT sent, let the sync finish,
-  and send again only after they confirm that attempt again (never silently, never in a loop).
+  and send again only after they confirm that attempt again (never silently, never in a loop). The
+  used plan does not work a second time: start with a new dry run.
 
 ## Never print or store
 
