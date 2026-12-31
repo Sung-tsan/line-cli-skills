@@ -569,3 +569,10 @@ def test_classify_error_v092_messages(stderr, kind, in_hint):
     err = runner.classify_error(1, stderr, mutation=False, command="download")
     assert (err.kind, err.retryable) == (kind, False)
     assert in_hint in err.hint
+
+
+def test_oversize_send_refusal_says_nothing_was_sent():
+    stderr = "line: attachment must be a regular file no larger than 20 MiB"
+    err = runner.classify_error(1, stderr, mutation=True, command="send")
+    assert (err.kind, err.retryable) == ("attachment_too_large", False)
+    assert "Nothing was sent" in err.hint and "verify" not in err.hint

@@ -377,15 +377,26 @@ def test_allow_non_e2ee_is_part_of_the_plan_and_drops_the_guard(
     assert all("--require-e2ee" not in c["args"] for c in sends(fake_line))
 
 
-def test_oversize_refusal_says_nothing_was_sent(fake_line, recipients, capsys, delays):
-    stderr = (
+@pytest.mark.parametrize(
+    "stderr",
+    [
+        # what `send --file` prints: the size check on the open file (Go cli/messages.go:185)
+        "line: attachment must be a regular file no larger than 20 MiB",
+        # only when the file grows between that check and the read (messaging/files.go:97)
         "line: This attachment is 31457280 bytes (30 MiB), larger than the limit of "
-        "20971520 bytes (20 MiB)."
-    )
+        "20971520 bytes (20 MiB).",
+    ],
+)
+def test_oversize_refusal_says_nothing_was_sent(
+    fake_line, recipients, tmp_path, capsys, delays, stderr
+):
+    attachment = tmp_path / "grew-after-the-check.bin"
+    attachment.write_bytes(b"small when broadcast.py looked")
     fake_line.scenario(three_people(rule(prefix=["send"], exit=1, stderr=stderr)))
-    code, out = go(capsys, "--recipients", str(recipients), "--text", "hi")
+    code, out = go(capsys, "--recipients", str(recipients), "--file", str(attachment))
     assert code == 1
     first = out["results"][0]
+    assert first["failed_step"] == "file"
     assert first["error"]["kind"] == "attachment_too_large"
     assert first["may_have_been_delivered"] is False
 

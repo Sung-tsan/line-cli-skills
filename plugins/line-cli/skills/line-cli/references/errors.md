@@ -114,7 +114,7 @@ message list and inform the user. Do not resend the file as a new message until 
 | `output already exists; choose a new path` | 1 | Never overwrite. Ask the user for a new path. |
 | `--output - cannot be combined with --json; ...` | 1 | Choose binary stdout or JSON, not both. |
 | `refusing to write binary data to a terminal; use --output PATH or pipe stdout to another command` | 1 | Use `--output PATH` or pipe to a consumer. |
-| `attachment must be a regular file no larger than 20 MiB` | 1 | Wrong file type or too large. Not sent. |
+| `attachment must be a regular file no larger than 20 MiB` (`attachment_too_large`) | 1 | What `send --file` / `--image` normally prints: not a regular file, or too large. Nothing was sent. |
 | `This attachment is N bytes (M MiB), larger than the limit of 20971520 bytes (20 MiB).` (v0.9.1+, `attachment_too_large`) | 1 | Over the size limit. Nothing was sent. |
 | `--max-size needs ...` / `--max-size cannot be more than 1GiB` / `--max-size must be at least 1 byte` | 1 | Kind `usage`. Fix the value; `--max-size` needs `--output PATH`. |
 | `attachment needs a valid file name without path separators or control characters` | 1 | Rename the file. |

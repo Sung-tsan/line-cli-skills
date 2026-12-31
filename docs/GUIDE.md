@@ -55,7 +55,7 @@ When you first ask about LINE, Claude runs a check and then walks you through wh
    - Windows: the official PowerShell installer, to `%LOCALAPPDATA%\line-cli\bin`.
    - macOS: Homebrew (`brew install kongesque/tap/line-cli`) if you have it, otherwise the official shell installer, to `~/.local/bin`.
    - Linux: the official shell installer, to `~/.local/bin`.
-   - The installer script and the program are fixed to a specific tested release (v0.9.2) and verified by checksum (Homebrew installs the tap's current release instead, so it cannot be pinned). It works right away, without reopening your terminal.
+   - The installer script and the program are fixed to a specific release (v0.9.2) and verified by checksum (Homebrew installs the tap's current release instead, so it cannot be pinned). It works right away, without reopening your terminal.
    - On Linux desktops the system keyring packages may be missing. Claude shows you the `sudo` command and you run it yourself; Claude never uses `sudo`.
 2. **Log in.** Claude warns you first: **logging in adds an extra Android device to your LINE account and may sign out another LINE login of that type** (for example line-cli on another computer); your phone and LINE in Chrome stay signed in. After your yes, a new terminal window opens. Scan the QR code with LINE on your phone, or sign in with email and password typed into that window. Claude never sees your password. The login window closes by itself 3 seconds after success; if it fails it stays open with the error until you press Enter. It waits up to five minutes and confirms with your account name. If no window can be opened (for example over SSH), Claude gives you the one command to run yourself.
 3. **Done.** The session is stored in your operating system's secure storage and renews itself, about every week, so you normally log in only once. Logging in again is needed only if LINE signs the session out.
@@ -87,7 +87,7 @@ Just ask, for example "What did the Family group say today?" or "Any new message
 - **Videos.** With `media-digest`, Claude cuts the video into keyframes (by scene changes, at most 24 by default) and transcribes the speech, then reads one `digest.md` that interleaves frames and text by time.
 - **Voice messages and audio.** Claude transcribes them with timestamps.
 - Without `media-digest`, Claude tells you the file's location and that installing the plugin lets it understand videos and audio.
-- Some things may be missing or unavailable: attachments LINE has expired, files over 20 MiB, and media stored behind external links cannot be downloaded. A file over 20 MiB is never added to the archive, but if you ask, Claude can download it (up to 1 GiB) to a new place you agree on.
+- Some things may be missing or unavailable: attachments LINE has expired and media stored behind external links cannot be downloaded. A file over 20 MiB is never added to the archive, but if you ask, Claude can download it (up to 1 GiB) to a new place you agree on.
 - New attachments are downloaded for you during a sync (up to 20 MiB each, every type by default) into the chat's `files` folder. Photos and PDFs are read from there; videos and voice messages go to `media-digest`.
 
 What `media-digest` needs, offered with your consent and a stated download size:
@@ -120,7 +120,7 @@ Everything works without configuration. Two optional `config.toml` files exist (
 | --- | --- |
 | `line_path` | Use a specific `line` program (for example a fork or pinned build) |
 | `archive_root` | Where the archive is kept (the environment variable `LINE_SKILL_ARCHIVE` also sets it and wins). Default: `%LOCALAPPDATA%\line-skill\archive` (Windows), `~/Library/Application Support/line-skill/archive` (macOS), `~/.local/share/line-skill/archive` (Linux) |
-| `download.types`, `download.max_bytes` | Which attachment types are downloaded automatically (`image`, `video`, `audio`, `file`) and the size limit in bytes (default 20 MiB, the most this client can fetch), and `download.line_emoji` (default `true`) saves each LINE emoji reaction image once |
+| `download.types`, `download.max_bytes` | Which attachment types are downloaded automatically (`image`, `video`, `audio`, `file`) and the size limit in bytes (default 20 MiB, the most the archive downloads), and `download.line_emoji` (default `true`) saves each LINE emoji reaction image once |
 | `render.quiet_gap_days` | In `messages.md`, add a "no messages for X days" line between two messages further apart than this many days (default 3; `0` turns it off) |
 | `watch.vip_chats` | Chats (names or full IDs) that `watch.py` shows a notification for when a new message arrives, for example `["Alice", "Project Team"]` |
 | `watch.archive_chats` | Chats (names or full IDs) that `watch.py` may archive in addition to the ones that already have an archive folder; other chats are ignored |

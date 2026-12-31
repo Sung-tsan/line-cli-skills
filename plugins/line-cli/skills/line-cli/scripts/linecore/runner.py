@@ -355,7 +355,13 @@ _STDERR_RULES: tuple[tuple[str, str, bool, str | None], ...] = (
         False,
         "Over the CLI size limit (20 MiB by default). Nothing was saved or sent.",
     ),
-    # After the size rule above: the oversize message also mentions --max-size.
+    (
+        "regular file no larger than 20 mib",  # `send --file` / `--image`, all versions
+        "attachment_too_large",
+        False,
+        "Not a regular file, or over the CLI's 20 MiB limit for sending. Nothing was sent.",
+    ),
+    # After the size rules above: the oversize message also mentions --max-size.
     ("--max-size", "usage", False, "Check the flags with `line help download`."),
     (
         "utf-16 units",

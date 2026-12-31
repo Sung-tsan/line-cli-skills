@@ -55,7 +55,7 @@ npx skills add timliudev/line-cli-skills
    - Windows：使用官方 PowerShell 安裝程式，安裝至 `%LOCALAPPDATA%\line-cli\bin`。
    - macOS：若已安裝 Homebrew，使用 `brew install kongesque/tap/line-cli`；否則使用官方 shell 安裝程式，安裝至 `~/.local/bin`。
    - Linux：官方 shell 安裝程式，安裝至 `~/.local/bin`。
-   - 安裝程式與程式本身都固定為特定且已測試的發行版本（v0.9.2），並以檢查碼驗證（Homebrew 會安裝 tap 目前的發行版本，無法固定版本）。安裝後立即可用，不需要重新開啟終端機。
+   - 安裝程式與程式本身都固定為特定的發行版本（v0.9.2），並以檢查碼驗證（Homebrew 會安裝 tap 目前的發行版本，無法固定版本）。安裝後立即可用，不需要重新開啟終端機。
    - 在 Linux 桌面環境中，可能缺少系統金鑰圈（keyring）套件。Claude 會顯示 `sudo` 指令，由你自己執行；Claude 絕不會使用 `sudo`。
 2. **登入。** Claude 會先提醒你：**登入會在你的 LINE 帳號新增一台額外的 Android 裝置，並可能讓同類型的另一個 LINE 登入登出**（例如另一台電腦上的 line-cli）；手機與 Chrome 版 LINE 不受影響。你同意後，會開啟一個新的終端機視窗。請用手機上的 LINE 掃描 QR Code，或在該視窗中輸入電子郵件與密碼登入。Claude 永遠不會看到你的密碼。登入視窗在成功後 3 秒會自動關閉；若失敗，視窗會保持開啟並顯示錯誤，按 Enter 才關閉。它最多等待五分鐘，並以你的帳號名稱確認。若無法開啟任何視窗（例如透過 SSH），Claude 會給你一行指令，由你自己執行。
 3. **完成。** 工作階段會儲存在作業系統的安全儲存區中，並大約每週自動更新，因此通常只需要登入一次。只有在 LINE 讓工作階段登出時才需要重新登入。
@@ -87,7 +87,7 @@ npx skills add timliudev/line-cli-skills
 - **影片。** 使用 `media-digest` 時，Claude 會依場景變化將影片切成關鍵影格（預設最多 24 張），並轉寫語音，然後讀取一份 `digest.md`，依時間交錯排列影格與文字。
 - **語音訊息與音訊。** Claude 會轉寫並附上時間戳。
 - 若沒有 `media-digest`，Claude 會告訴你檔案的位置，並說明安裝該 plugin 後就能理解影片與音訊。
-- 部分內容可能缺漏或無法取得：LINE 已過期的附件、超過 20 MiB 的檔案，以及儲存在外部連結後方的媒體，都無法下載。超過 20 MiB 的檔案不會進入存檔；如果你要求，Claude 可以把它（上限 1 GiB）下載到你同意的新位置。
+- 部分內容可能缺漏或無法取得：LINE 已過期的附件，以及儲存在外部連結後方的媒體，都無法下載。超過 20 MiB 的檔案不會進入存檔；如果你要求，Claude 可以把它（上限 1 GiB）下載到你同意的新位置。
 - 同步時會替你下載新附件（每個上限 20 MiB，預設所有類型），存到該聊天室的 `files` 資料夾。照片與 PDF 直接從那裡讀取；影片與語音訊息則交給 `media-digest`。
 
 `media-digest` 所需項目（會在你同意並告知下載大小後才提供）：
@@ -120,7 +120,7 @@ Claude 會替你從 plugin 的 `skills/media-digest/scripts` 資料夾執行 `di
 | --- | --- |
 | `line_path` | 指定要使用的 `line` 程式（例如分支版本或固定版本的建置） |
 | `archive_root` | 存檔的位置（也可用環境變數 `LINE_SKILL_ARCHIVE` 設定，且優先採用）。預設：`%LOCALAPPDATA%\line-skill\archive`（Windows）、`~/Library/Application Support/line-skill/archive`（macOS）、`~/.local/share/line-skill/archive`（Linux） |
-| `download.types`, `download.max_bytes` | 自動下載哪些附件類型（`image`、`video`、`audio`、`file`），以及大小上限（單位為位元組，預設 20 MiB，也是此用戶端能抓取的上限），以及 `download.line_emoji`（預設 `true`，每個 LINE 表情回應圖只存一次） |
+| `download.types`, `download.max_bytes` | 自動下載哪些附件類型（`image`、`video`、`audio`、`file`），以及大小上限（單位為位元組，預設 20 MiB，也是存檔下載的上限），以及 `download.line_emoji`（預設 `true`，每個 LINE 表情回應圖只存一次） |
 | `render.quiet_gap_days` | `messages.md` 中，相鄰兩則訊息相隔超過這個天數時，插入一行「no messages for X days」（預設 3；`0` 關閉） |
 | `watch.vip_chats` | 有新訊息時 `watch.py` 會跳通知的聊天室（名稱或完整 ID），例如 `["Alice", "Project Team"]` |
 | `watch.archive_chats` | 除了已有存檔資料夾的聊天室之外，`watch.py` 還可以存檔的聊天室（名稱或完整 ID）；其他聊天室一律忽略 |

@@ -90,3 +90,29 @@ def test_documented_line_version_matches_pin():
     for path in references:
         text = path.read_text(encoding="utf-8")
         assert re.findall(r"^Matches line-cli (v[0-9.]+)", text, flags=re.M) == [pin], path.name
+
+
+@pytest.mark.parametrize(
+    ("name", "stale"),
+    [
+        # the pinned release has not been run live, so the install step must not call it tested
+        ("docs/GUIDE.md", "tested release"),
+        ("docs/GUIDE.zh-TW.md", "已測試的發行版本"),
+        ("docs/GUIDE.ja.md", "テスト済みの特定のリリース"),
+        ("docs/GUIDE.th.md", "รีลีสเฉพาะที่ทดสอบแล้ว"),
+        # 20 MiB is the archive's limit; `download --max-size` fetches more
+        ("docs/GUIDE.md", "files over 20 MiB, and media"),
+        ("docs/GUIDE.zh-TW.md", "超過 20 MiB 的檔案，以及"),
+        ("docs/GUIDE.ja.md", "20 MiB を超えるファイル、外部リンク"),
+        ("docs/GUIDE.th.md", "ไฟล์ที่เกิน 20 MiB และสื่อ"),
+        ("docs/GUIDE.md", "the most this client can fetch"),
+        ("docs/GUIDE.zh-TW.md", "此用戶端能抓取的上限"),
+        ("docs/GUIDE.ja.md", "本クライアントが取得できる上限"),
+        ("docs/GUIDE.th.md", "ค่าสูงสุดที่ไคลเอนต์นี้ดึงได้"),
+        # "then nothing is delivered" is about old-key peers, not about the pinned release
+        ("README.md", "run live. Then nothing"),
+        ("README.ja.md", "実機確認をしていません。その場合"),
+    ],
+)
+def test_no_stale_claims_about_the_pinned_line(name, stale):
+    assert stale not in (ROOT / name).read_text(encoding="utf-8")

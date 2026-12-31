@@ -11,8 +11,9 @@ now pins v0.9.2 (and also knows v0.9.1). Nothing was run live on v0.9.2.
 
 ### Fixed
 - The oversized-attachment error reworded in line v0.9.1 is classified as `attachment_too_large`
-  again, so a sync records it as too large instead of asking for the file on every run, and
-  `broadcast.py` reports that nothing was sent.
+  again, so a sync records it as too large instead of asking for the file on every run. The error
+  `send` prints for such a file (`attachment must be a regular file no larger than 20 MiB`) gets the
+  same kind, so `lineq.py` and `broadcast.py` report that nothing was sent.
 - The v0.9.2 refusal `LINE expects an encrypted image ...` is classified as `encryption_required`
   with its own hint (`--allow-non-e2ee` does not help), and `--max-size` errors as `usage`.
 - Docs: `send --image` works in end-to-end encrypted chats (re-encoded JPEG; `--file` stays the

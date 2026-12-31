@@ -138,7 +138,7 @@ Prefix-based kind (human output, and useful when reading `id`): `u` = Direct, `c
 | `plaintext` | Unencrypted text (`content_type` 0). | No |
 | `decrypted` | Encrypted text, decrypted successfully. | No |
 | `decryption_failed` | Encrypted, could not decrypt. `error` explains why. The command then exits 1 (`messages.go:216-218`). | No |
-| `attachment` | `content_type` 1, 2, 3, or 14. Use `line download`. | Yes (if under 20 MiB and not an external URL) |
+| `attachment` | `content_type` 1, 2, 3, or 14. Use `line download`. | Yes (if under 20 MiB by default, and not an external URL) |
 | `unsupported` | Any other `content_type` (for example 7, 13, 22). `text` is empty. | No |
 
 Note: `attachment` and `unsupported` messages have an empty `text`. Show the `content_type`
