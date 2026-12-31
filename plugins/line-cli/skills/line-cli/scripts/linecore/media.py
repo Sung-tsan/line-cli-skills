@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import os
 import re
+import time
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime, tzinfo
@@ -29,17 +30,25 @@ UPSTREAM_CAP_BYTES = 20 * 1024 * 1024  # the CLI's default limit; larger is refu
 PERMANENT = {"expired", "external", "too_large", "auth_failed"}
 # Final too, unless a sync just read the message from LINE's history again.
 OUT_OF_HISTORY = {"message_not_found", "lookup_incomplete"}
-LOST = OUT_OF_HISTORY | {"expired", "aged_out"}  # never saved, and LINE no longer offers it
+ONLY_IF_SERVED = OUT_OF_HISTORY | {"undecryptable"}
+LOST = ONLY_IF_SERVED | {"expired", "aged_out"}  # never saved, and it cannot be fetched any more
 
 # LINE serves about the last 14 days of a chat and `line download` finds a message only there.
 # One day of margin: a try too many is answered once, a try too few loses the file.
-CATCH_UP_DAYS = 15
+LINE_KEEPS_DAYS = 14
+CATCH_UP_DAYS = LINE_KEEPS_DAYS + 1
 LOOKUP_DEPTH = 1000  # `line download` looks at no more than this many messages, newest first
+
+# Hours before an archived attachment that failed 1, 2, 3 ... times is tried again. A failure that
+# says nothing about the attachment itself does not count as its fault.
+RETRY_PAUSES = (0, 6, 12, 24, 48)
+NO_PAUSE = {"network", "busy", "too_large"}
 _REASON_BY_KIND = {
     "attachment_expired": "expired",
     "attachment_external": "external",
     "attachment_too_large": "too_large",
     "attachment_processing": "processing",
+    "attachment_undecryptable": "undecryptable",
 }
 _FILE_RE = re.compile(r"^\d{8}-\d{6}_(?P<id>[^.]+)\.[^.]+$")
 _EXT_OK = re.compile(r"^[a-z0-9]{1,10}$")
@@ -150,6 +159,16 @@ def _unique(directory: Path, name: str) -> Path:
 # ---------------------------------------------------------------- download
 
 
+def _remove_leftovers(files_dir: Path, stem: str) -> None:
+    """Temp files of crashed runs: older than any download can take."""
+    for old in files_dir.glob(f"{stem}.*part"):
+        try:
+            if time.time() - old.stat().st_mtime > 2 * runner.DOWNLOAD_TIMEOUT:
+                old.unlink()
+        except OSError:
+            pass  # gone already, or in use
+
+
 @dataclass
 class DownloadResult:
     ok: bool
@@ -173,8 +192,10 @@ def download_attachment(
 ) -> DownloadResult:
     """Download one attachment into ``files_dir`` as ``<stamp>_<id>.<ext>``; never overwrites."""
     files_dir.mkdir(parents=True, exist_ok=True)
-    part = files_dir / f"{stamp(record.get('created_time'), tz)}_{safe_id(record['id'])}.part"
-    part.unlink(missing_ok=True)  # a leftover from a crashed run is ours to clean up
+    stem = f"{stamp(record.get('created_time'), tz)}_{safe_id(record['id'])}"
+    part = files_dir / f"{stem}.{os.getpid()}.part"  # another sync may be loading the same file
+    part.unlink(missing_ok=True)
+    _remove_leftovers(files_dir, stem)
     result = runner.run_line(
         ["download", chat_id, "--message", str(record["id"]), "--output", str(part), "--json"],
         config=config,
@@ -184,8 +205,10 @@ def download_attachment(
         part.unlink(missing_ok=True)
         err = result.error
         kind = err.kind if err else "error"
-        reason = _REASON_BY_KIND.get(kind, kind)
         message = err.message if err else "download failed"
+        if kind == "error" and runner.DEADLINE in message:
+            kind = "timeout"
+        reason = _REASON_BY_KIND.get(kind, kind)
         if reason == "too_large":
             return DownloadResult(
                 False,
@@ -219,13 +242,27 @@ def download_attachment(
     return DownloadResult(True, path=destination, size=size)
 
 
-def failure_record(record: Mapping[str, Any], result: DownloadResult, now_iso: str) -> dict:
+def _tries(failure: Mapping[str, Any] | None) -> int:
+    """Failed attempts so far; a record without the number (older versions) counts as one."""
+    if untried(failure):
+        return 0
+    count = failure.get("tries")
+    return count if isinstance(count, int) and count >= 0 else 1
+
+
+def failure_record(
+    record: Mapping[str, Any],
+    result: DownloadResult,
+    now_iso: str,
+    previous: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
     out: dict[str, Any] = {
         "reason": result.reason,
         "kind": result.kind,
         "message": result.message,
         "content_type": record.get("content_type"),
         "at": now_iso,
+        "tries": _tries(previous) + (result.reason not in NO_PAUSE),
     }
     if result.limit is not None:
         out["limit"] = result.limit
@@ -237,23 +274,54 @@ def untried_record(
 ) -> dict[str, Any]:
     """The note for an attachment that has no file and was not tried (see UNTRIED_REASONS)."""
     out = {"reason": reason, "content_type": record.get("content_type"), "at": now_iso}
-    if previous and not untried(previous):
-        out["was"] = previous.get("reason")  # what an earlier attempt ended with
+    if previous:
+        # what an earlier attempt ended with or, once it is too late, why nobody tried
+        was = previous.get("was")
+        if not was and (reason in LOST or not untried(previous)):
+            was = previous.get("reason")
+        if was:
+            out["was"] = was
     return out
 
 
-def out_of_reach(created_ms: int, now_ms: int, newer: int) -> str | None:
+def paused(failure: Mapping[str, Any] | None, now_ms: int) -> bool:
+    """True while an attachment that failed repeatedly has to wait (see RETRY_PAUSES)."""
+    tries = _tries(failure)
+    if not tries or failure.get("reason") in NO_PAUSE:
+        return False
+    try:
+        at = datetime.fromisoformat(str(failure.get("at"))).timestamp() * 1000
+    except ValueError:
+        return False
+    hours = RETRY_PAUSES[min(tries, len(RETRY_PAUSES)) - 1]
+    return 0 <= now_ms - at < hours * 3_600_000
+
+
+def out_of_reach(
+    created_ms: int,
+    now_ms: int,
+    newer: int,
+    *,
+    served: bool = False,
+    failure: Mapping[str, Any] | None = None,
+) -> str | None:
     """Why `line download` cannot find an archived message any more; None when it may.
 
-    ``newer`` is the number of archived messages that are newer than it.
+    ``newer`` is the number of archived messages that are newer than it. ``served``: LINE has just
+    returned the message, so its age does not matter. Without a time the age is unknown: such a
+    message is given up after a few failed attempts instead.
     """
-    if created_ms < now_ms - CATCH_UP_DAYS * 86_400_000:
-        return "aged_out"
-    return "lookup_incomplete" if newer >= LOOKUP_DEPTH else None
+    if not served:
+        if created_ms <= 0:
+            given_up = _tries(failure) >= len(RETRY_PAUSES)
+            return "aged_out" if given_up or (failure or {}).get("reason") == "aged_out" else None
+        if created_ms < now_ms - CATCH_UP_DAYS * 86_400_000:
+            return "aged_out"
+    return "lookup_incomplete" if created_ms > 0 and newer >= LOOKUP_DEPTH else None
 
 
 def should_retry(failure: Mapping[str, Any] | None, max_bytes: int, *, served: bool = True) -> bool:
-    """Whether an earlier failure is worth another attempt now.
+    """Whether an earlier failure is worth another attempt at all (see also ``paused``).
 
     ``served``: the message is in the history this sync just read from LINE.
     """
@@ -263,7 +331,16 @@ def should_retry(failure: Mapping[str, Any] | None, max_bytes: int, *, served: b
     if reason == "too_large":
         limit = failure.get("limit")
         return isinstance(limit, int) and max_bytes > limit
-    if reason in OUT_OF_HISTORY:
-        # a lookup that ran out of time (not out of messages) may work next time
-        return served or "deadline" in str(failure.get("message")).lower()
+    if reason == "undecryptable" and _tries(failure) < 2:
+        return True  # the transfer itself may have been damaged: ask once more
+    if reason in ONLY_IF_SERVED:
+        return served or lookup_timed_out(failure)
     return reason not in PERMANENT
+
+
+def lookup_timed_out(failure: Mapping[str, Any]) -> bool:
+    """The lookup ran out of time, not out of messages: it may work next time."""
+    return (
+        failure.get("reason") == "lookup_incomplete"
+        and "deadline" in str(failure.get("message")).lower()
+    )

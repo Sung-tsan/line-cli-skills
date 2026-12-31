@@ -29,6 +29,10 @@ STATE_SCHEMA = 1
 # every sync, never a verdict about the file. Older versions of the skill simply retry them.
 UNTRIED_REASONS = frozenset({"no_download", "type_excluded", "stopped", "queued", "aged_out"})
 
+# state.json key: IDs of new messages whose summary was not returned yet. Left behind only when a
+# sync was killed during its downloads; the next sync then reports them.
+UNREPORTED = "unreported"
+
 ARCHIVE_KEYS = ("possibly_unsent_at",)  # keys we add; never present in `line` output
 
 WINDOWS_RESERVED = {
@@ -392,7 +396,9 @@ def note_self_mid(state: dict[str, Any], live_mid: str | None) -> None:
 
 def untried(failure: Any) -> bool:
     """True when the record (or its absence) does not come from a download attempt."""
-    return not isinstance(failure, Mapping) or failure.get("reason") in UNTRIED_REASONS
+    if not isinstance(failure, Mapping) or not failure:
+        return True
+    return failure.get("reason") in UNTRIED_REASONS
 
 
 # ---------------------------------------------------------------- merging duplicate folders

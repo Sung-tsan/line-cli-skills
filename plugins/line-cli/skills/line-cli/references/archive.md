@@ -364,12 +364,16 @@ LINE still has it.
    stored in `contacts.json` like any other name. `--all` also names folders of active chats from
    `chats --limit 0 --show-ids`.
 2. Merge by message ID: new IDs are appended, known IDs refreshed. Nothing is ever deleted.
-3. Download every attachment of the fetched pages that has no file yet and whose type is allowed,
-   then catch up on older ones (next section).
+3. Rewrite `messages.md` and `state.json` (atomically: temp file, then rename) if there is anything to
+   download, because downloads can take minutes. Until the run is finished, `unreported` in
+   `state.json` holds the IDs of its new messages: if the process is killed, the next sync counts them
+   in `new_messages`.
+4. Download the attachments of the new messages whose type is allowed, then catch up on those that
+   earlier syncs left out (next section).
    Permanent failures (`expired`, `external`, `too_large`) are recorded in `state.json` and not
-   retried; transient ones (for example `processing`, network) are tried again next sync. A login or
-   storage problem stops the downloads for that chat; what is left is noted as `stopped`, not as failed.
-4. Rewrite `messages.md` and `state.json` (atomically: temp file, then rename).
+   retried; transient ones (for example `processing`, network) are tried again by later syncs. A login
+   or storage problem stops the downloads; what is left is noted as `stopped`, not as failed.
+5. Rewrite both files again, from what is on disk then.
 
 Video and audio are not transcribed during sync; use `media-digest` on a single file when needed.
 
@@ -381,20 +385,29 @@ saved any more.
 
 - Every sync leaves a record in `failed_files` of `state.json` for each archived attachment that has
   no file, whether or not it was in the fetched pages. Besides the failures of real attempts, `reason`
-  can be: `no_download`, `type_excluded` (`--types` or `download.types`), `stopped` (a login or storage
-  problem ended the downloads), `queued` (over the limit below) or `aged_out` (never saved, more than
-  15 days old: 14 plus a day of margin). `was` keeps the reason of an earlier real attempt. Archives
-  written by older versions, which kept no such record, are covered: the missing file is what counts.
-- **Catch-up**: an ordinary sync also downloads attachments that are not in the pages it just read,
-  while they are at most 15 days old. The new pages come first; then the oldest, because they expire
-  first, and after them the ones that failed before. At most 20 attempts per chat and 100 per run
-  (`--all`, or one round of `watch.py`), and no new one after 60 seconds per chat or 300 per run. A
-  failure that is not about the file (login, network, `busy`, unexplained) ends the catch-up of that
-  chat. `--no-download`, the types and the size limit apply as usual. Nothing is asked for when LINE
-  returned no message at all for the chat.
-- `message_not_found` and `lookup_incomplete` (more than 1000 newer messages) are final for a message
-  that is not in the pages just read. A lookup that only ran out of time is tried again.
-- `watch.py` keeps the records when it re-renders a chat, and adds missing ones at its next full sync.
+  can be: `no_download`, `type_excluded` (`download.types`, or `--types`: then with `this_run_only`),
+  `stopped` (a login or storage problem ended the downloads), `queued` (over the limit below, or an
+  outage) or `aged_out` (never saved, more than 15 days old: 14 plus a day of margin). `was` keeps
+  the reason of an earlier real attempt or, once it is too late, why it had not been tried. `tries`
+  counts the failed attempts. Archives written by older versions, which kept no such record, are
+  covered: the missing file is what counts.
+- **Catch-up**: an ordinary sync also downloads attachments that earlier syncs left out, while they
+  are at most 15 days old, whether or not they are in the pages it just read: at most 20 older ones
+  (archived by an earlier sync) per chat; those of new messages always come first and are not limited.
+  With `--all` it runs once, after all chats, for at most 100 attachments. The first to expire comes
+  first, whichever chat it is in; then the ones that failed before; last those in the day of margin,
+  which LINE has probably dropped. No new download starts after 60 seconds per chat or 300 per run.
+  `--no-download`, the types and the size limit apply as usual. Nothing is asked for when LINE
+  returned no message at all for the chat, or when the message is marked possibly unsent.
+- A failure of one attachment does not end the catch-up. A login or storage problem, a network
+  error, `busy`, or three unexplained errors or timeouts in a row do.
+- An attachment that keeps failing (`processing`, `error`, `timeout`, ...) is tried again by the next
+  sync, then after 6, 12, 24 and 48 hours. Network errors and `busy` do not count.
+- `undecryptable` (this login has no key for it, or the data is damaged) is final after two attempts,
+  `message_not_found` and `lookup_incomplete` (more than 1000 newer messages) after one, unless the
+  message is in the pages just read. A lookup that only ran out of time is tried again.
+- `watch.py` keeps the records when it re-renders a chat, adds missing ones at its next full sync, and
+  does the catch-up in small steps (watch.md).
 
 ## Summary JSON
 
@@ -409,16 +422,20 @@ read), `new_files[]`
 `warnings[]`.
 `archive_dir` is `null` for a chat with no messages (nothing is created for it).
 
+`new_messages` includes those of an earlier sync that was killed before it could report them.
 `new_files[]` also holds older attachments fetched by the catch-up, so it can be non-empty with
 `new_messages: 0`. `missing_files` is about the whole chat, not only this run:
 
 - `count`: attachments without a file that a later sync can still fetch; `reasons`: the same split by
   reason (`{"no_download": 3, "queued": 2}`, or the reason of a failed attempt that will be repeated);
   `oldest`: the time of the oldest one (UTC), which is lost first, or `null`.
-- `lost`: attachments that were never saved and that LINE no longer offers. Only a number, never a
-  warning. `too_large` and `external` ones are in neither number.
+- `lost`: attachments that were never saved and can no longer be fetched. Only a number, never a
+  warning. `external` ones, and `too_large` ones while the size limit is not raised above the recorded
+  one, are in neither number. Nor are those of a type that `config.toml` switches off, once they are
+  too old.
 - A warning says how many attachments this run did not even try although the settings in
-  `config.toml` want them (`--no-download`, `--types`, an error, or the limit).
+  `config.toml` want them (`--no-download`, `--types`, an error, or the limit), when the oldest of
+  them was sent, and what to do. Those that only wait for their next attempt are not in it.
 
 ## Limits and heuristics
 

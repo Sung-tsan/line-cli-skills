@@ -187,8 +187,8 @@ From `line`:
 | `Could not write the downloaded file; check the folder's free space and permissions.` | 1 | Local write failed. Report; check free space and the folder. |
 | `attachment is no longer available from LINE` | 1 | Object expired or removed. Tell the user. |
 | `LINE is still processing this attachment; try again later` | 1 | Retry later. Downloads are reads, so a retry is allowed. |
-| `attachment authentication failed; no data was output` | 1 | Integrity check failed. Do not use the data. Report. |
-| `encrypted attachment has no object ID` / `invalid attachment key material` / `attachment decryption key is unavailable` / `attachment storage metadata does not match its content type` | 1 | Malformed message. Report; do not retry. |
+| `Could not authenticate or decrypt the attachment.` / `attachment authentication failed; no data was output` / `encrypted attachment is truncated` | 1 | Kind `attachment_undecryptable`. Integrity check failed. Do not use the data. Report. `sync.py` tries once more, then records it as `undecryptable`. |
+| `Could not decrypt the attachment metadata.` / `encrypted attachment has no object ID` / `invalid attachment key material` / `attachment decryption key is unavailable` / `encrypted attachment key metadata is inconsistent` / `attachment storage metadata does not match its content type` | 1 | Kind `attachment_undecryptable`. This login has no key for it (for example a message from before the login), or the message is malformed. Report; do not retry. |
 | `download` timeout (2 minutes), `context deadline exceeded` | 1 | Retry once for a read. |
 
 ### Login and session

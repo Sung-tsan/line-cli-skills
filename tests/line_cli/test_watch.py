@@ -66,6 +66,10 @@ class FakeSyncer:
         self.live_mid: str | None = None
         self.self_error: str | None = None  # like Syncer: why the last `whoami` gave no answer
         self.asked = 0
+        self.later = []
+
+    def catch_up(self, *, files, seconds, pause):
+        return True
 
     def self_mid(self):
         self.asked += 1
@@ -1236,3 +1240,120 @@ def test_missing_files_survive_rendering_and_never_cause_a_resync(archive_root, 
         loop.test_clock.sleep(5)
     assert downloads(fake_line) == ["11"] and reasons() == {"12": "aged_out"}
     assert loop.stats.chats_synced == 1 and not loop.pending() and not loop.flush_due()
+
+
+def catch_up_loop(archive_root, fake_line, count=5):
+    """A watcher (downloads on) for one archived chat with `count` photos an earlier sync left."""
+    folder = named_chat(archive_root)
+    photos = [aged(att(11 + i, 0), 9 - i / 10) for i in range(count)]
+    store.write_jsonl(folder / "messages.jsonl", photos)
+    rules = [download_rule(p["id"]) for p in photos]
+    fresh = aged(att(80, 0), 0)
+    fake_line.scenario(
+        base_rules(*rules, download_rule(80), messages_rule([aged(msg(90, 0), 0.1), fresh]))
+    )
+    config, _ = load_config_safe()
+    options = watch.Options(types=config.download_types, max_bytes=10**6)
+    loop = make_loop(archive_root, initial_sync=True, settle=0.0, archive_all=False)
+    loop.make_syncer = lambda: watch.Syncer(config=config, options=options)
+    loop.said = []
+    loop.emit = loop.said.append
+    return loop, folder, fresh
+
+
+def test_the_watcher_catches_up_in_small_steps(archive_root, fake_line, no_waiting):
+    loop, folder, _ = catch_up_loop(archive_root, fake_line, count=5)
+    store.append_jsonl(folder / "messages.jsonl", [aged(att(80, 0), 0)])
+    loop.archiver.forget(CHAT)
+    loop.flush()
+    assert downloads(fake_line) == ["11", "12", "13"]
+    assert no_waiting == [watch.CHAT_PAUSE] * 2  # a `send` can get in between
+    assert any("3 attachment(s) not saved yet (3 queued)" in line for line in loop.said)
+    assert not loop.pending() and not loop.flush_due()  # events and notifications come first
+
+    # plain text only re-renders the chat, but the rest is fetched all the same
+    loop.handle_event(event(aged(msg(91, 0, "plain"), 0)))
+    loop.flush()
+    assert loop.stats.local_renders == 1 and len(downloads(fake_line)) == 3
+    loop.test_clock.sleep(watch.CATCH_UP_EVERY)
+    assert loop.flush_due()
+    loop.flush()
+    assert downloads(fake_line)[3:] == ["14", "15", "80"] and loop.stats.chats_synced == 1
+    assert store.read_state(folder / "state.json", CHAT)["failed_files"] == {}
+    assert "plain" in (folder / "messages.md").read_text(encoding="utf-8")
+    loop.test_clock.sleep(10 * watch.CATCH_UP_EVERY)
+    assert not loop.flush_due()  # finished: no loop
+
+
+def test_a_photo_that_just_arrived_comes_before_the_backlog(archive_root, fake_line):
+    loop, _, fresh = catch_up_loop(archive_root, fake_line)
+    loop.handle_event(event(fresh))
+    loop.flush()
+    assert downloads(fake_line) == ["80", "11", "12", "13"]
+
+
+def test_ctrl_c_saves_new_messages_without_starting_a_catch_up(archive_root, fake_line):
+    loop, folder, fresh = catch_up_loop(archive_root, fake_line)
+
+    def interrupted(raw):
+        loop.handle_event(event(fresh))
+        raise KeyboardInterrupt
+
+    loop.handle_line = interrupted
+    reason, _ = loop.run(proc_factory(FakeProc([event(fresh)], hang=True)))
+    assert reason == "interrupted" and downloads(fake_line) == ["80"]
+    state = store.read_state(folder / "state.json", CHAT)
+    assert state["failed_files"]["11"]["reason"] == "queued" and store.UNREPORTED not in state
+
+
+def test_a_folder_deleted_before_the_next_step_is_not_recreated(archive_root, fake_line):
+    loop, folder, _ = catch_up_loop(archive_root, fake_line)
+    loop.flush()
+    before = downloads(fake_line)
+    shutil.rmtree(folder)
+    loop.test_clock.sleep(watch.CATCH_UP_EVERY)
+    assert loop.flush_due()
+    loop.flush()
+    assert downloads(fake_line) == before and not folder.exists() and not loop.flush_due()
+
+
+def test_an_outage_delays_the_next_step(archive_root, fake_line):
+    loop, _, _ = catch_up_loop(archive_root, fake_line, count=2)
+    offline = rule(prefix=["download"], exit=1, stderr="line: dial tcp: i/o timeout")
+    fake_line.scenario(base_rules(offline, messages_rule([aged(msg(90, 0), 0)])))
+    loop.flush()
+    loop.test_clock.sleep(watch.CATCH_UP_EVERY)
+    assert not loop.flush_due() and len(downloads(fake_line)) == 1
+    loop.test_clock.sleep(watch.CATCH_UP_RETRY)
+    assert loop.flush_due()
+    fake_line.scenario(base_rules(download_rule(11), download_rule(12)))
+    loop.flush()  # both are fetched, also the one that met the outage
+    assert downloads(fake_line) == ["12", "11"] and not loop.flush_due()
+
+
+def test_new_photos_that_meet_an_outage_are_fetched_later(archive_root, fake_line):
+    loop, folder, fresh = catch_up_loop(archive_root, fake_line, count=1)
+    newer = aged(att(81, 0), 0)
+    window = messages_rule([aged(msg(90, 0), 0.1), fresh, newer])
+    busy = "line: another line command is using the session"
+    offline = rule(prefix=["download"], exit=75, stderr=busy)
+    fake_line.scenario(base_rules(offline, window))
+    loop.handle_event(event(fresh))
+    loop.handle_event(event(newer))
+    loop.flush()
+    assert set(downloads(fake_line)) == {"80"}
+    fake_line.scenario(base_rules(*[download_rule(i) for i in (11, 80, 81)]))
+    loop.test_clock.sleep(watch.CATCH_UP_RETRY)
+    loop.flush()
+    assert sorted(downloads(fake_line)) == ["11", "80", "81"] and not loop.flush_due()
+    assert store.read_state(folder / "state.json", CHAT)["failed_files"] == {}
+
+
+def test_a_local_render_says_not_downloaded_yet(archive_root, fake_line):
+    folder = named_chat(archive_root)
+    store.write_jsonl(folder / "messages.jsonl", [aged(att(11, 0), 1)])
+    loop = make_loop(archive_root, archive_all=False, download_types=())
+    loop.handle_event(event(aged(att(12, 0), 0)))
+    loop.flush()
+    assert loop.stats.local_renders == 1
+    assert (folder / "messages.md").read_text(encoding="utf-8").count("not downloaded yet") == 2

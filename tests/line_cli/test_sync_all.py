@@ -279,7 +279,7 @@ def test_all_bounds_the_catch_up_over_all_chats(fake_line, archive_root, capsys,
         rules.append(messages_rule([aged(msg(900 + n, 0), 0)], chat=chat))
     fake_line.scenario(base_rules(chats_listing(CHAT, OTHER), *rules))
     code, out = run_sync(capsys, "--all")
-    assert code == 0 and downloads(fake_line) == ["1", "2", "101"]
+    assert code == 0 and downloads(fake_line) == ["1", "101", "2"]
     assert [c["missing_files"]["count"] for c in out["chats"]] == [0, 1]
     assert out["chats"][0]["warnings"] == [] and len(out["chats"][1]["warnings"]) == 1
     code, out = run_sync(capsys, "--all")
@@ -423,3 +423,70 @@ def test_a_failed_whoami_is_asked_again_for_the_next_chat(fake_line, archive_roo
     assert second["warnings"] == []
     assert "**Me**: mine" in Path(second["messages_md"]).read_text(encoding="utf-8")
     assert sum(a[:1] == ["whoami"] for a in fake_line.argv_calls()) == 2
+
+
+def test_all_fetches_the_first_to_expire_first_whatever_the_order_of_the_chats(
+    fake_line, archive_root, capsys, monkeypatch
+):
+    monkeypatch.setattr(sync, "CATCH_UP_TOTAL", 2)
+    _seed(archive_root / f"A__{CHAT}", [aged(att(i, 0), 2) for i in (1, 2, 3)])
+    _seed(archive_root / f"B__{OTHER}", [aged(att(9, 0), 13.9)])
+    rules = [download_rule(i) for i in (1, 2, 3)] + [download_rule(9, chat=OTHER)]
+    rules += [
+        messages_rule([aged(msg(90, 0), 0)]),
+        messages_rule([aged(msg(91, 0), 0)], chat=OTHER),
+    ]
+    fake_line.scenario(base_rules(chats_listing(CHAT, OTHER), *rules))
+    _, out = run_sync(capsys, "--all")
+    assert downloads(fake_line)[0] == "9" and len(downloads(fake_line)) == 2
+    assert [len(c["new_files"]) for c in out["chats"]] == [1, 1]
+    assert [c["new_messages"] for c in out["chats"]] == [1, 1]
+    for folder in archive_root.iterdir():
+        assert store.UNREPORTED not in store.read_state(folder / "state.json", GID)
+
+
+def test_the_documented_limits():
+    limits = (sync.CATCH_UP_LIMIT, sync.CATCH_UP_SECONDS)
+    totals = (sync.CATCH_UP_TOTAL, sync.CATCH_UP_TOTAL_SECONDS)
+    assert limits == (20, 60) and totals == (100, 300)
+
+
+@pytest.mark.parametrize(
+    ("per_chat", "total", "expected"), [(25, 1000, [3, 3, 3]), (1000, 45, [5, 0, 0])]
+)
+def test_the_time_limits_per_chat_and_per_run(
+    fake_line, archive_root, capsys, monkeypatch, per_chat, total, expected
+):
+    now = [0.0]
+    monkeypatch.setattr(sync, "_clock", lambda: now[0])
+    monkeypatch.setattr(sync, "CATCH_UP_SECONDS", per_chat)
+    monkeypatch.setattr(sync, "CATCH_UP_TOTAL_SECONDS", total)
+    real = sync.media.download_attachment
+
+    def slow(*args, **kwargs):
+        now[0] += 10
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(sync.media, "download_attachment", slow)
+    third = "C" + "G" * 43
+    rules = []
+    for n, chat in enumerate((CHAT, OTHER, third)):
+        mids = [100 * n + i for i in range(6)]
+        _seed(archive_root / f"N{n}__{chat}", [aged(att(m, 0), 9 - n) for m in mids])
+        rules += [download_rule(m, chat=chat) for m in mids]
+        rules.append(messages_rule([aged(msg(900 + n, 0), 0)], chat=chat))
+    fake_line.scenario(base_rules(chats_listing(CHAT, OTHER, third), *rules))
+    _, out = run_sync(capsys, "--all")
+    assert [len(c["new_files"]) for c in out["chats"]] == expected
+
+
+def test_a_catch_up_that_breaks_keeps_the_summaries(fake_line, archive_root, capsys, monkeypatch):
+    def broken(*args, **kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(sync.media, "download_attachment", broken)
+    _seed(archive_root / f"A__{CHAT}", [aged(att(1, 0), 2)])
+    fake_line.scenario(base_rules(chats_listing(CHAT), messages_rule([aged(msg(90, 0), 0)])))
+    code, out = run_sync(capsys, "--all")
+    assert code == 0 and out["chats"][0]["new_messages"] == 1
+    assert any("disk full" in w for w in out["warnings"])

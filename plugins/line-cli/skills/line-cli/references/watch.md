@@ -101,9 +101,13 @@ How it works:
    and for every archived chat at start and on `resync_required`, with a 2 s pause between
    chats. So in steady state plain text costs the session lock nothing (see "Sends and the
    session lock"). A failed sync is tried again after 30 s, five times at most;
-   the messages themselves are already safe in `messages.jsonl`. Every full sync also catches up on
-   attachments of that chat that have no file yet (archive.md, "Attachments without a file"); a missing
-   file never causes a sync by itself. With `--no-download` nothing is fetched: those attachments are
+   the messages themselves are already safe in `messages.jsonl`. A full sync also finds the
+   attachments of that chat that have no file yet (archive.md, "Attachments without a file"). They are
+   fetched in small steps when no chat waits for an update: at most 3 downloads per step, none started
+   after 10 s, 2 s apart, one step a minute (10 minutes after a network or login error). A log line
+   says how many were fetched, and one per synced chat how many are not saved yet. Events that arrive
+   during a step, VIP notifications included, are handled after it. A missing file never causes a
+   sync by itself. With `--no-download` nothing is fetched: those attachments are
    lost after about 14 days unless a sync with downloads runs before.
 3. At start it syncs the archived chats too (`--no-initial-sync` skips that), which catches up
    whatever arrived while nothing was watching. `line watch` itself resumes from its saved
@@ -118,7 +122,7 @@ How it works:
    of crash loop; a run that lasted a minute resets the count, so a healthy watcher runs forever
    (`0` = never restart). The summary then says `gave_up`.
 5. Ctrl-C (or SIGTERM, or `--duration`) stops `line watch`, saves the chats still waiting for a
-   sync and prints one JSON summary: `stopped` (`interrupted`, `duration`, `fatal`, `gave_up`),
+   sync (with the attachments of their new messages, but no older ones) and prints one JSON summary: `stopped` (`interrupted`, `duration`, `fatal`, `gave_up`),
    `error`, and counters (`events`, `messages_archived`, `duplicate_messages`, `resync_events`,
    `chats_synced`, `ignored_messages`, `sync_failures`, `notifications`, `restarts`, `gaps`), and
    `warnings` (settings in `config.toml` that could not be used, also logged at start).
@@ -146,17 +150,18 @@ and for an unarchived VIP chat nothing (not even a sender name) is written to di
 The folder set is re-read at most every 5 seconds, so a folder the user deletes is noticed
 within that time and is not recreated by the next message (an allowlisted chat is). Log lines go
 to stderr (or `--log FILE`) and never contain message text. Do not run `sync.py` for the same chat at the same moment as `watch.py`; while
-it runs the archive is current anyway.
+it runs the messages are current anyway.
 
 ### Sends and the session lock
 
 While `watch.py` runs, a `line send` (or `broadcast.py`) can fail with `busy` ("another line command
-is using the session; retry when it finishes") during one of its full syncs, which hold LINE's
-session lock for moments, and a write never waits for it. Plain text messages are archived and
+is using the session; retry when it finishes") during one of its full syncs or while it fetches an
+older attachment. Each `line` call holds LINE's session lock until it ends: moments for messages, up
+to 2 minutes for a large file, and a write never waits for it. Plain text messages are archived and
 rendered without any `line` call, so this only happens at start, after `resync_required`, for
 attachment downloads and for unknown names. Raw `line watch` alone does not block sends. `busy` on a
 write means the lock was not acquired before anything reached LINE, so **the message was not sent**.
-Tell the user and let the sync finish (a few seconds). The failed attempt used up its plan, so
+Tell the user and let the sync finish (usually seconds, a large file longer). The failed attempt used up its plan, so
 sending needs a new dry run, a new preview and a new yes; never retry silently. In a broadcast the run stops at that recipient like at
 any failure (`may_have_been_delivered: false`), and the rest is `not_attempted`.
 

@@ -164,11 +164,15 @@ is needed. The summary lists `new_files` (each has `path`; also older attachment
 `failed_files` and `missing_files`. In `messages.md`
 an attachment is a link such as `[Image](files/20261012-140312_1234567890.jpg)`; a failed one says
 why (`expired`, `over 20 MiB, not downloaded`, `external link`), and one nobody fetched reads
-`not downloaded yet` or, once it is too old, `not saved in time`.
+`not downloaded yet`, `not downloaded (this type is switched off)` or, once it is too old,
+`not saved in time`.
 
 **Do not use `--no-download` just to save time.** LINE keeps attachments for only about 14 days; one
 that is not saved by then is lost for good. Use it only when the user wants text only. An ordinary
-sync also fetches attachments that an earlier sync left out, while LINE still has them.
+sync also fetches attachments that an earlier sync left out, while LINE still has them. That can take
+minutes: give `sync.py` a timeout of at least 5 minutes, and run `--all` in the background or with
+10 minutes or more. A sync that is killed loses no message (the next one reports them as new), but
+the download it was in starts over.
 
 - **Images and PDFs**: open the file with your file-viewing tool (Claude Code: Read).
 - **Video and audio (including voice messages)**: use the `media-digest` skill if it is installed
@@ -436,10 +440,14 @@ The summary JSON has `chat`, `chat_id`, `archive_dir`, `messages_md`, `new_messa
   user asks about those messages; never present it as certain.
 - `failed_files`: say which attachments could not be saved and why.
 - `missing_files` (`count`, `reasons`, `oldest`, `lost`): attachments of this chat that have no file.
-  `count` are the ones a later sync can still fetch. If a warning says some are not saved yet, run the
-  same sync again without `--no-download` or `--types` (each run fetches at most 20 per chat, so
-  repeat while `count` falls and `reasons` has `queued`), before the `oldest` is 14 days old. If you
-  leave any behind, tell the user how many and until when they can be saved. `type_excluded` alone is
+  `count` are the ones a later sync can still fetch. If a warning says some are not saved yet, do what
+  it says, normally the same sync again without `--no-download` or `--types`, before the `oldest` is
+  14 days old. One run fetches at most 20 older ones (archived by an earlier sync) per chat; those of
+  new messages always come first and are not limited. So repeat while `count` falls and `reasons`
+  has `queued`. Exception: the user asked for text only. Then do not download; just say how many are
+  missing and until when they can be saved, as you do for any you leave behind. Reasons without a
+  warning (`processing`, `error`, `timeout`) are retried by later syncs by themselves, less and less
+  often: do not repeat a sync for them. `type_excluded` without a warning is
   the user's own setting: nothing to do. `lost` were never saved and LINE no longer offers them:
   mention it only when the user asks about such an attachment, and never promise to get it back.
 - `warnings`: relay anything that matters. An archive inside a git repository is a privacy risk:
@@ -511,13 +519,15 @@ python "<SKILL_DIR>/scripts/watch.py" [--archive NAME_OR_ID ...] [--vip NAME_OR_
   the `sync.py --all` fallback (`schtasks`) and how to stop it:
   [references/watch.md](references/watch.md). Inside a conversation run it only briefly
   (`--duration 30`) or not at all.
-- While `watch.py` runs the archive is already current: reading it needs no `sync.py`, and running
-  `sync.py` for the same chat at the same moment is not supported.
+- While `watch.py` runs the messages in the archive are already current: reading them needs no
+  `sync.py`, and running `sync.py` for the same chat at the same moment is not supported. Attachments
+  that earlier syncs left out follow in small steps (3 a minute at most), so some can still read
+  `not downloaded yet`: wait, or fetch a single one as described under "Attachments".
 - **A `send` can still be refused with `busy` while `watch.py` runs** ("another line command is
-  using the session; retry when it finishes"), but only during a full sync: at start, after
-  `resync_required`, for an attachment download or an unknown name. Plain text messages cause no
-  `line` call at all. `busy` on a write means the message was **not** sent. Tell the user that,
-  wait for the sync to finish (a few seconds), then start over with a new dry run (the failed attempt
+  using the session; retry when it finishes"), but only during a full sync (at start, after
+  `resync_required`, for an attachment download or an unknown name) or while it fetches an older
+  attachment. Plain text messages cause no `line` call at all. `busy` on a write means the message was **not** sent. Tell the user that,
+  wait for the sync to finish (usually seconds; a large file can take up to 2 minutes), then start over with a new dry run (the failed attempt
   used up its plan), a new preview and a new yes. Do not retry on your own, and
   do not stop `watch.py` just for this.
 - Ctrl-C (or `--duration`) stops it cleanly and prints a JSON summary (`messages_archived`, `gaps`,

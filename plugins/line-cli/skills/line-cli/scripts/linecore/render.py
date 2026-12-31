@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, tzinfo
 from typing import Any
 
-from .media import LABEL, kind_of
+from .media import LABEL, kind_of, lookup_timed_out
 from .store import safe_id
 
 SELF_LABEL = "Me"
@@ -35,11 +35,12 @@ GAP_TEXT = "⚠ Possible gap: messages between the previous ones and here may be
 FAILURE_TEXT = {
     "expired": "expired (no longer available on LINE)",
     "external": "external link, cannot be downloaded",
-    "processing": "still processing on LINE, will retry on the next sync",
+    "processing": "still processing on LINE, will retry on a later sync",
     "no_download": "not downloaded yet (text-only sync)",
     "type_excluded": "not downloaded (this type is switched off)",
     "stopped": "not downloaded yet (an error stopped the downloads)",
     "queued": "not downloaded yet (waiting for a later sync)",
+    "undecryptable": "not saved, this login cannot decrypt it",
     "aged_out": "not saved in time (LINE keeps attachments for only about 14 days)",
     "message_not_found": "not saved, the message is no longer in LINE's history",
     "lookup_incomplete": "not saved, too far back in LINE's history to be found",
@@ -91,6 +92,10 @@ def failure_text(failure: Mapping[str, Any]) -> str:
             if isinstance(limit, int)
             else ("too large, not downloaded")
         )
+    if reason == "type_excluded" and failure.get("this_run_only"):  # --types, not the config
+        return "not downloaded yet (this type was left out)"
+    if lookup_timed_out(failure):
+        return "not downloaded yet (LINE was too slow, will retry on a later sync)"
     if reason in FAILURE_TEXT:
         return FAILURE_TEXT[reason]
     return f"download failed ({reason or 'error'})"
@@ -112,7 +117,7 @@ def attachment_text(
     failure = failures.get(record["id"])
     if failure:
         return f"[{label}] {failure_text(failure)}"
-    return f"[{label}] not downloaded"
+    return f"[{label}] not downloaded yet"  # nothing noted about it so far
 
 
 def body_text(

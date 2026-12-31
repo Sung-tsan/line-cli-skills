@@ -79,6 +79,12 @@ FOLDER_TTL = 5.0  # how long the set of archive folders is trusted before it is 
 NAME_RETRY = 600.0  # a sender name that could not be found is looked up again after this
 CHAT_PAUSE = 2.0  # pause between two chats of one sync run: frees the session for other commands
 SYNC_RETRY_DELAY = 30.0  # after a failed sync, try again after this
+# Attachments that earlier syncs left out are fetched in small steps between events: no event or
+# notification is handled during a step, and each download holds LINE's session lock.
+CATCH_UP_FILES = 3  # downloads per step ...
+CATCH_UP_SECONDS = 10.0  # ... and no new one after this
+CATCH_UP_EVERY = 60.0  # time from one step to the next
+CATCH_UP_RETRY = 600.0  # the same after an error that is not about one attachment
 MAX_SYNC_ATTEMPTS = 5
 NOTIFY_MAX_AGE = 900  # no toast for messages older than this (a backlog replayed after a pause)
 PREVIEW_CHARS = 80
@@ -521,6 +527,9 @@ class WatchLoop:
         self._first_dirty_at: float | None = clock() if initial_sync else None
         self._last_event_at = clock()
         self._next_flush_at = 0.0
+        self._arrived: dict[str, set[str]] = {}  # chat ID -> new messages that need a download
+        self._catching_up: Syncer | None = None  # has attachments left to fetch
+        self._catch_up_at = 0.0
         self._notified: deque[str] = deque(maxlen=SEEN_LIMIT)
         self._notified_set: set[str] = set()
 
@@ -597,6 +606,7 @@ class WatchLoop:
 
     def _mark_new(self, chat_id: str, record: dict[str, Any]) -> None:
         if self.needs_full_sync(chat_id, record):
+            self._arrived.setdefault(chat_id, set()).add(record["id"])
             self._mark(chat_id)
         else:
             self._mark_render(chat_id)
@@ -713,7 +723,7 @@ class WatchLoop:
         if self._unlabelled and self._ask_self_due():
             return True
         if not self.pending():
-            return False
+            return self._catch_up_due()
         now = self.clock()
         if now < self._next_flush_at:
             return False
@@ -721,13 +731,52 @@ class WatchLoop:
             return True
         return now - self._last_event_at >= self.settle
 
-    def flush(self) -> None:
+    def _catch_up_due(self) -> bool:
+        return self._catching_up is not None and self.clock() >= self._catch_up_at
+
+    def _catch_up(self, syncer: Syncer, files: int = CATCH_UP_FILES) -> None:
+        """One small step of fetching attachments that earlier syncs left out.
+
+        With ``files`` 0 nothing is fetched; the syncer only finishes what it has synced.
+        """
+        jobs = list(syncer.later)
+        before = sum(len(job.new_files) for job in jobs)
+        try:
+            healthy = syncer.catch_up(
+                files=files,
+                seconds=CATCH_UP_SECONDS,
+                pause=lambda: _sleep(CHAT_PAUSE),  # leave the session free for a `send`
+            )
+        except Exception as exc:  # noqa: BLE001 - must not stop the watcher
+            self.emit(f"warning: fetching older attachments failed ({exc})")
+            self._catching_up = None
+            return
+        fetched = sum(len(job.new_files) for job in jobs) - before
+        if fetched:
+            self.emit(f"fetched {fetched} attachment(s) that earlier syncs left out")
+        self._catching_up = syncer if syncer.later else None
+        if files:
+            self._catch_up_at = self.clock() + (CATCH_UP_EVERY if healthy else CATCH_UP_RETRY)
+
+    def _warn_missing(self, chat_id: str, summary: dict[str, Any]) -> None:
+        missing = summary.get("missing_files") or {}
+        reasons = {
+            k: v for k, v in (missing.get("reasons") or {}).items() if k != "type_excluded"
+        }  # that one is the user's own setting
+        if reasons:
+            parts = ", ".join(f"{count} {reason}" for reason, count in sorted(reasons.items()))
+            self.emit(
+                f"warning: chat {chat_id[:7]}…: {sum(reasons.values())} attachment(s) not saved "
+                f"yet ({parts}); LINE keeps them for only about 14 days"
+            )
+
+    def flush(self, *, catch_up: bool = True) -> None:
         """Bring the archive up to date.
 
         Chats that only got plain new messages are re-rendered from their local files (no `line`
         call at all, so the session stays free). A full sync (which does call `line`) runs for
         chats with attachments to download, an unknown sender or name, after `resync_required` and
-        at start.
+        at start. ``catch_up`` False (when stopping): older attachments are left for the next run.
         """
         if self._ask_self_due():
             self._learn_self_mid()
@@ -751,8 +800,13 @@ class WatchLoop:
             else:  # no usable local archive: fall back to a real sync
                 chats.append(chat_id)
         if not chats:
+            if catch_up and self._catch_up_due():
+                self._catch_up(self._catching_up)
             return
         syncer = self.make_syncer()
+        syncer.defer_catch_up = True
+        syncer.arrived = set().union(*self._arrived.values())
+        summaries: dict[str, dict[str, Any]] = {}
         failed = False
         for index, chat_id in enumerate(chats):
             if index:
@@ -765,7 +819,9 @@ class WatchLoop:
             except Exception as exc:  # noqa: BLE001 - one broken chat must not stop the watcher
                 failed = self._sync_failed(chat_id, "unexpected", str(exc))
                 continue
+            summaries[chat_id] = summary
             self.dirty.pop(chat_id, None)
+            self._arrived.pop(chat_id, None)
             self.archiver.forget(chat_id)
             self.stats.chats_synced += 1
             if syncer.self_error:  # this sync did not know the own ID either
@@ -787,6 +843,12 @@ class WatchLoop:
                     f"synced chat {chat_id[:7]}…: {summary.get('new_messages', 0)} new message(s), "
                     f"{len(summary.get('new_files', []))} new file(s)"
                 )
+        due = self._catching_up is None or self._catch_up_due()
+        if self._catching_up not in (None, syncer):  # keep what is left of the other chats
+            syncer.later += [j for j in self._catching_up.later if j.chat_id not in summaries]
+        self._catch_up(syncer, CATCH_UP_FILES if catch_up and due else 0)
+        for chat_id, summary in summaries.items():
+            self._warn_missing(chat_id, summary)
         if failed:
             self._next_flush_at = self.clock() + SYNC_RETRY_DELAY
             if self.dirty:
@@ -797,6 +859,7 @@ class WatchLoop:
         attempts = self.dirty.get(chat_id, 0) + 1
         if attempts >= MAX_SYNC_ATTEMPTS:
             self.dirty.pop(chat_id, None)
+            self._arrived.pop(chat_id, None)
             self.emit(f"warning: giving up syncing chat {chat_id[:7]}… ({kind}): {message}")
         else:
             self.dirty[chat_id] = attempts
@@ -900,7 +963,7 @@ class WatchLoop:
             try:
                 if self.pending():
                     self.emit("saving the chats that still have new messages (Ctrl-C to skip)")
-                    self.flush()
+                    self.flush(catch_up=False)
             except KeyboardInterrupt:
                 pass
             return "interrupted", None

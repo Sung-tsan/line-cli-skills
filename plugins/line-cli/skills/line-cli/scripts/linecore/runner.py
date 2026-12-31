@@ -341,6 +341,26 @@ _STDERR_RULES: tuple[tuple[str, str, bool, str | None], ...] = (
         "An encrypted attachment cannot be fetched from an external URL; it is never downloaded "
         "unencrypted.",
     ),
+    # Faults of one attachment (internal/messaging/files.go), not of the connection or the login.
+    *(
+        (
+            needle,
+            "attachment_undecryptable",
+            False,
+            "This login has no key that opens the attachment, or its encryption data is damaged.",
+        )
+        for needle in (
+            "could not decrypt the attachment",
+            "could not authenticate or decrypt the attachment",
+            "attachment authentication failed",
+            "attachment decryption key is unavailable",
+            "invalid attachment key material",
+            "encrypted attachment has no object id",
+            "encrypted attachment key metadata",
+            "attachment storage metadata",
+            "encrypted attachment is truncated",
+        )
+    ),
     (
         "still processing",
         "attachment_processing",
