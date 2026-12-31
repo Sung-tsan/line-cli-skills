@@ -211,6 +211,11 @@ def test_attachments_allowed_dirs_default_and_expansion(isolated_env):
         '[attachments]\nallowed_dirs = [""]\n',
         '[[attachments]]\nallowed_dirs = ["x"]\n',
         '[attachment]\nallowed_dirs = ["x"]\n',
+        '[attachements]\nallowed_dirs = ["x"]\n',
+        '[Attachments]\nallowed_dirs = ["x"]\n',
+        '[attach]\nallow_dirs = ["x"]\n',
+        '[outbox]\nallowed_dirs = ["x"]\n',
+        '[render]\nallowed_dirs = ["x"]\n',  # under the wrong heading
     ],
 )
 def test_an_attachments_mistake_keeps_every_other_setting(isolated_env, table):
@@ -228,3 +233,28 @@ def test_an_attachments_mistake_keeps_every_other_setting(isolated_env, table):
     assert loaded.watch_vip_chats == ("Alice",)
     assert loaded.attachments_error and loaded.attachment_allowed_dirs is None
     assert any("no attachment can be sent" in w for w in loaded.warnings)
+
+
+def test_an_unrelated_unknown_key_does_not_block_attachments(isolated_env):
+    path = cfg.config_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text('theme = "dark"\n[archive]\nkeep = 1\n', encoding="utf-8")
+    loaded = cfg.load_config()
+    assert loaded.attachments_error is None and len(loaded.warnings) == 2
+
+
+def test_windows_folders_need_single_quotes_or_forward_slashes(isolated_env):
+    """What safety.md says: a syntax error drops every setting, not only this table."""
+    archive = isolated_env / "my-archive"
+    path = cfg.config_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    head = f"archive_root = '{archive.as_posix()}'\n[attachments]\nallowed_dirs = "
+    path.write_text(head + '["C:\\Users\\u\\out"]\n', encoding="utf-8")
+    loaded, error = cfg.load_config_safe()
+    assert error and "not valid TOML" in error
+    assert loaded.archive_root == cfg.default_archive_dir()
+    for value in ("['C:\\Users\\u\\out']", '["C:/Users/u/out"]'):
+        path.write_text(head + value + "\n", encoding="utf-8")
+        loaded, error = cfg.load_config_safe()
+        assert error is None and loaded.attachments_error is None
+        assert loaded.archive_root == archive and len(loaded.attachment_allowed_dirs) == 1

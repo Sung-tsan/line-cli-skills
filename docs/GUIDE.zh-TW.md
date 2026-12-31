@@ -125,7 +125,7 @@ Claude 會替你從 plugin 的 `skills/media-digest/scripts` 資料夾執行 `di
 | `render.quiet_gap_days` | `messages.md` 中，相鄰兩則訊息相隔超過這個天數時，插入一行「no messages for X days」（預設 3；`0` 關閉） |
 | `watch.vip_chats` | 有新訊息時 `watch.py` 會跳通知的聊天室（名稱或完整 ID），例如 `["Alice", "Project Team"]` |
 | `watch.archive_chats` | 除了已有存檔資料夾的聊天室之外，`watch.py` 還可以存檔的聊天室（名稱或完整 ID）；其他聊天室一律忽略 |
-| `attachments.allowed_dirs` | 選用：群發附檔只能來自這些資料夾，例如 `["~/Downloads"]`。未設定：任何資料夾（一律拒絕的項目除外）。`[]`：不能傳檔案。這裡寫錯會拒絕所有檔案，其他設定照常生效 |
+| `attachments.allowed_dirs` | 選用：群發附檔只能來自這些資料夾，例如 `["~/Downloads"]`。未設定：任何資料夾（一律拒絕的項目除外）。`[]`：不能傳檔案。這裡的名稱或值寫錯會拒絕所有檔案，其他設定照常生效。但如果是檔案語法錯誤，所有設定都會失效，包括 `archive_root`。Windows 路徑請用正斜線或單引號：`["C:/Users/me/out"]` 或 `['C:\Users\me\out']` |
 
 **`media-digest`**（Windows 為 `%APPDATA%\media-digest\config.toml`，其他系統為 `~/.config/media-digest/config.toml`；可用 `MEDIA_DIGEST_CONFIG` 覆寫）：
 

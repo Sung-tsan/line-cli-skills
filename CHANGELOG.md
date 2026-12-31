@@ -16,8 +16,10 @@ now pins v0.9.2 (and also knows v0.9.1). Nothing was run live on v0.9.2.
   included), settings and data folder. Every recipient gets a private temporary copy of exactly the
   bytes that were hashed for the plan. The dry run's `file` gains `sha256` and shows the resolved
   path; plan hashes are unchanged.
-- New optional `config.toml` table `[attachments] allowed_dirs`. A mistake in it refuses every
-  attachment (`config_invalid`) without affecting the other settings.
+- New optional `config.toml` table `[attachments] allowed_dirs`. A wrong key or value in it, or a
+  misspelt table name, refuses every attachment (`config_invalid`) without affecting the other
+  settings. A TOML syntax error still drops every setting, `archive_root` included: on Windows write
+  folders with forward slashes or in single quotes.
 - This is defence in depth against a one-step tricked send, not a boundary: an agent with a shell
   can copy a file elsewhere. `lineq.py run -- send --file/--image` is not covered by this change.
 

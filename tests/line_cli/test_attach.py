@@ -10,6 +10,7 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 
 import pytest
 from linecore import attach
+from linecore import config as cfg
 from linecore.config import config_dir, default_archive_dir, defaults, load_config
 
 
@@ -117,10 +118,28 @@ def test_hardlinked_file_is_blocked(home):
         b"note\n-----BEGIN PGP PRIVATE KEY BLOCK-----\n",
         b"PuTTY-User-Key-File-3: ssh-ed25519\n",
         b"\xef\xbb\xbfAGE-SECRET-KEY-1QQQ\n",
+        # what `age-keygen` writes: two comment lines come first
+        b"# created: 2026-12-31T12:00:00+08:00\n# public key: age1qqq\nAGE-SECRET-KEY-1QQQ\n",
+        b"# created: 2026-12-31T12:00:00+08:00\r\n# public key: age1qqq\r\nAGE-SECRET-KEY-1QQQ\r\n",
+        # a certificate chain first, the key far into the file
+        b"-----BEGIN CERTIFICATE-----\n" + b"A" * 9000 + b"\n-----BEGIN PRIVATE KEY-----\nMII\n",
+        b"x" * 9000 + b"\nAGE-SECRET-KEY-1QQQ\n",
     ],
 )
 def test_private_key_content_is_blocked_after_a_rename(home, content):
     assert reason(put(home / "holiday.txt", content)) == "private_key"
+
+
+def test_text_that_only_mentions_age_keys_is_allowed(home):
+    text = b"Never share a line that starts with AGE-SECRET-KEY-1.\n"
+    assert inspect(put(home / "howto.txt", text)).name == "howto.txt"
+
+
+@pytest.mark.skipif(not os.path.isdir("/dev/fd"), reason="no /dev/fd on this OS")
+def test_an_open_descriptor_cannot_hide_the_real_path(isolated_env):
+    # Linux: /dev/fd/N is a link. macOS: it looks like a regular file with no trace of its source.
+    with put(isolated_env / "a.pdf").open("rb") as handle:
+        assert reason(f"/dev/fd/{handle.fileno()}") in ("symlink", "sensitive_location")
 
 
 @pytest.mark.parametrize(
@@ -258,13 +277,13 @@ ENV = {
 ARCHIVE = {"linux": "/data/arch", "macos": "/data/arch", "windows": "D:\\arch"}
 
 
-def judge(os_name, path, env=None):
-    config = replace(defaults(), archive_root=Path(ARCHIVE[os_name]))
+def judge(os_name, path, env=None, archive_type=Path):
+    config = replace(defaults(), archive_root=archive_type(ARCHIVE[os_name]))
     flavour = PureWindowsPath if os_name == "windows" else PurePosixPath
     return attach.denied_reason(flavour(path), config, env=env or ENV[os_name], os_name=os_name)
 
 
-@pytest.mark.parametrize(
+DENY_CASES = pytest.mark.parametrize(
     "os_name, path, expected",
     [
         ("macos", "/Users/u/Downloads/a.pdf", None),
@@ -278,6 +297,7 @@ def judge(os_name, path, env=None):
         ("macos", "/Library/Preferences/x.plist", "sensitive_location"),
         ("macos", "/etc/hosts", "sensitive_location"),
         ("macos", "/private/etc/hosts", "sensitive_location"),
+        ("macos", "/dev/fd/3", "sensitive_location"),
         ("macos", "/private/var/db/x", "sensitive_location"),
         ("macos", "/private/var/root/x", "sensitive_location"),
         ("macos", "/Users/u/Library/CloudStorage/d/.hidden/a", "hidden_path"),
@@ -324,8 +344,21 @@ def judge(os_name, path, env=None):
         ("windows", "D:\\ARCH\\chat\\a.jpg", "line_data"),
     ],
 )
+
+
+@DENY_CASES
 def test_deny_list_per_os(os_name, path, expected):
     assert judge(os_name, path) == expected
+
+
+@DENY_CASES
+def test_deny_list_per_os_on_a_windows_host(monkeypatch, os_name, path, expected):
+    """There the skill's own folders are Windows paths: `/data/arch` prints as `\\data\\arch`."""
+    monkeypatch.setattr(cfg, "Path", PureWindowsPath)
+    monkeypatch.setattr(attach, "current_os", lambda: "windows")
+    monkeypatch.setattr(attach.os.path, "realpath", str)  # no Windows path resolution here
+    assert "\\" in str(config_dir(ENV[os_name], os_name))  # the emulation is in effect
+    assert judge(os_name, path, archive_type=PureWindowsPath) == expected
 
 
 def test_xdg_folders_of_the_cli_and_a_home_under_root():

@@ -472,6 +472,7 @@ def test_blocked_attachment_exits_2_without_resolving_or_sending(
         '[attachments]\nallow_dirs = ["~/Downloads"]\n',
         '[attachments]\nallowed_dirs = "~/Downloads"\n',
         'allowed_dirs = ["~/Downloads"]\n',
+        '[attachements]\nallowed_dirs = ["~/Downloads"]\n',
         "not toml [",
     ],
 )
@@ -488,6 +489,19 @@ def test_broken_settings_block_the_attachment_but_not_text(
     assert fake_line.calls() == []
     code, out = go(capsys, *args)
     assert code == 0 and len(sends(fake_line)) == 2
+
+
+def test_ignored_settings_are_reported_when_a_file_is_attached(
+    fake_line, to_alice_and_bob, tmp_path, capsys
+):
+    write_config("[sending]\nfolders = []\n")
+    attachment = tmp_path / "menu.pdf"
+    attachment.write_bytes(b"%PDF")
+    args = ["--recipients", str(to_alice_and_bob), "--text", "hi"]
+    assert broadcast.main([*args, "--file", str(attachment)]) == 0
+    assert "unknown key `sending`" in capsys.readouterr().err
+    assert broadcast.main(args) == 0
+    assert "sending" not in capsys.readouterr().err
 
 
 def test_every_recipient_gets_the_approved_bytes_from_a_private_copy(

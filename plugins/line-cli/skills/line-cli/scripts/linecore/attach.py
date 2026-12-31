@@ -45,8 +45,13 @@ SENSITIVE_NAMES = (
     "wallet.dat", "key4.db", "logins.json", "cookies", "cookies.sqlite", "login data", "_netrc",
     "shadow",
 )  # fmt: skip
-_PRIVATE_KEY = re.compile(rb"-----BEGIN [^\r\n]*PRIVATE KEY")
-_KEY_PREFIXES = (b"PuTTY-User-Key-File", b"AGE-SECRET-KEY-")
+# Searched in the whole file: a key can follow a certificate chain, and age-keygen writes comment
+# lines first. The label length is bounded so that a crafted file cannot make the search slow.
+_PRIVATE_KEY = re.compile(
+    rb"-----BEGIN [^\r\n]{0,64}PRIVATE KEY"
+    rb"|(?:\A(?:\xef\xbb\xbf)?|[\r\n])AGE-SECRET-KEY-"
+    rb"|\A(?:\xef\xbb\xbf)?PuTTY-User-Key-File"
+)
 
 _MESSAGES = {
     "symlink": "the path is a symbolic link; give the real file",
@@ -163,8 +168,14 @@ def denied_reason(
     home_var = "USERPROFILE" if os_name == "windows" else "HOME"
     home = flavour(env.get(home_var) or str(Path.home()))
 
+    def text(value: object) -> str:
+        # config.py builds host paths; on a Windows host those print with backslashes.
+        if os_name != "windows" and isinstance(value, PurePath):
+            return value.as_posix()
+        return str(value)
+
     def under(*values: object) -> bool:
-        return any(_within(parts, r) for r in _roots([str(v) for v in values], os_name))
+        return any(_within(parts, r) for r in _roots([text(v) for v in values], os_name))
 
     # This skill's own data and the CLI's state: history, settings and session files.
     own: list[object] = [
@@ -218,7 +229,15 @@ def denied_reason(
         clouds = (home / "Library" / "CloudStorage", home / "Library" / "Mobile Documents")
         if under(home / "Library") and not under(*clouds):
             return "sensitive_location"
-        if under("/Library", "/etc", "/private/etc", "/private/var/db", "/private/var/root"):
+        system = [
+            "/Library",
+            "/etc",
+            "/private/etc",
+            "/private/var/db",
+            "/private/var/root",
+            "/dev",  # /dev/fd/N looks like a regular file and hides which file it really is
+        ]
+        if under(*system):
             return "sensitive_location"
     else:
         system = [
@@ -305,8 +324,7 @@ def inspect(
     except (OSError, ValueError) as exc:
         raise AttachmentError(f"--file {raw}: cannot read it ({exc})") from exc
 
-    head = data[:4096]
-    if _PRIVATE_KEY.search(head) or head.removeprefix(b"\xef\xbb\xbf").startswith(_KEY_PREFIXES):
+    if _PRIVATE_KEY.search(data):
         raise _blocked("private_key", resolved)
     # `*.key` is also an Apple Keynote deck, which is a zip file.
     if resolved.name.casefold().endswith(".key") and not data.startswith(b"PK\x03\x04"):

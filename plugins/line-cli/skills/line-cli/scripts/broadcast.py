@@ -359,6 +359,9 @@ def main(argv: list[str] | None = None) -> int:
     config, config_error = load_config_safe()
     if config_error:
         runner.log(f"warning: {config_error}")
+    if args.file is not None:  # an ignored key may have been meant to restrict attachments
+        for warning in config.warnings:
+            runner.log(f"warning: {warning}")
     try:
         message, problem = _load_message(args, config, config_error)
     except attach.AttachmentError as exc:

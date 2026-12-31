@@ -125,7 +125,7 @@ Everything works without configuration. Two optional `config.toml` files exist (
 | `render.quiet_gap_days` | In `messages.md`, add a "no messages for X days" line between two messages further apart than this many days (default 3; `0` turns it off) |
 | `watch.vip_chats` | Chats (names or full IDs) that `watch.py` shows a notification for when a new message arrives, for example `["Alice", "Project Team"]` |
 | `watch.archive_chats` | Chats (names or full IDs) that `watch.py` may archive in addition to the ones that already have an archive folder; other chats are ignored |
-| `attachments.allowed_dirs` | Optional list of folders that a broadcast's file may come from, for example `["~/Downloads"]`. Not set: any folder, apart from what is always refused. `[]`: no files. A mistake here refuses every file and leaves your other settings as they are |
+| `attachments.allowed_dirs` | Optional list of folders that a broadcast's file may come from, for example `["~/Downloads"]`. Not set: any folder, apart from what is always refused. `[]`: no files. A wrong name or value here refuses every file and leaves your other settings as they are. A syntax error in the file is different: it drops all settings, including `archive_root`. On Windows use forward slashes or single quotes: `["C:/Users/me/out"]` or `['C:\Users\me\out']` |
 
 **`media-digest`** (`%APPDATA%\media-digest\config.toml` on Windows, otherwise `~/.config/media-digest/config.toml`; override with `MEDIA_DIGEST_CONFIG`):
 

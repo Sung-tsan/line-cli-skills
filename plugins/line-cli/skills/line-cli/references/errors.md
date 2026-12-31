@@ -120,7 +120,7 @@ message list and inform the user. Do not resend the file as a new message until 
 | `attachment needs a valid file name without path separators or control characters` | 1 | Rename the file. |
 | `open attachment: ...` | 1 | Path does not exist or cannot be read. |
 | `attachment_blocked` (from `broadcast.py`, with `reason`: `symlink`, `hardlink`, `hidden_path`, `line_data`, `sensitive_location`, `sensitive_name`, `private_key`, `network_path`, `outside_allowed_dirs`) | 2 | The skill refused the file; nothing was looked up or sent. Tell the user the reason. Never copy or rename the file to get past it (safety.md). |
-| `attachment_blocked` with `reason` `config_invalid` | 2 | `config.toml` cannot be parsed or `[attachments]` has a mistake, so no file may be sent. The message names the problem; let the user fix it. Text still sends. |
+| `attachment_blocked` with `reason` `config_invalid` | 2 | `config.toml` cannot be parsed or `[attachments]` has a mistake, so no file may be sent. The message names the problem; let the user fix it before the next sync: if the file cannot be parsed, every other setting (`archive_root` too) is ignored as well. Text still sends. |
 | `attachment_staging_failed` (from `broadcast.py`) | 1 | The private temporary copy could not be written (disk full, temp folder not writable). Nothing was sent. |
 
 ### Sending and reacting

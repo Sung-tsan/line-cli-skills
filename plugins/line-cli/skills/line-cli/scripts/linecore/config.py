@@ -8,6 +8,7 @@ Precedence for the archive directory, highest first:
 
 from __future__ import annotations
 
+import difflib
 import os
 import sys
 import tomllib
@@ -33,8 +34,6 @@ DEFAULT_QUIET_GAP_DAYS = 3
 KNOWN_DOWNLOAD_KEYS = {"types", "max_bytes", "line_emoji"}
 KNOWN_WATCH_KEYS = {"vip_chats", "archive_chats"}
 KNOWN_ATTACHMENT_KEYS = {"allowed_dirs"}
-# Misspellings that would otherwise drop a folder restriction with only a warning.
-ATTACHMENT_TYPOS = {"attachment", "allowed_dirs"}
 
 
 class ConfigError(ValueError):
@@ -167,14 +166,27 @@ def _str_key(raw: Mapping[str, Any], key: str, where: Path) -> str | None:
     return value.strip()
 
 
+def _misplaced_attachments(raw: Mapping[str, Any]) -> str | None:
+    """A key that was probably meant as `[attachments] allowed_dirs`: a misspelt name, or
+    `allowed_dirs` under another heading. Ignoring it would drop a folder restriction."""
+    for key, value in sorted(raw.items()):
+        if key not in KNOWN_KEYS and difflib.get_close_matches(
+            key.casefold(), ("attachments", "allowed_dirs"), cutoff=0.7
+        ):
+            return key
+        if key != "attachments" and isinstance(value, dict) and "allowed_dirs" in value:
+            return f"{key}.allowed_dirs"
+    return None
+
+
 def _parse_attachments(
     raw: Mapping[str, Any], where: Path
 ) -> tuple[tuple[Path, ...] | None, str | None]:
     """``(allowed_dirs, error)``. Never raises: a ConfigError would drop the whole file, and with
     it ``archive_root``. The error only stops attachments from being sent."""
-    typos = sorted(set(raw) & ATTACHMENT_TYPOS)
-    if typos:
-        return None, f"{where}: `{typos[0]}` is not a setting; use `[attachments] allowed_dirs`"
+    typo = _misplaced_attachments(raw)
+    if typo:
+        return None, f"{where}: `{typo}` is not a setting; use `[attachments] allowed_dirs`"
     table = raw.get("attachments", {})
     if not isinstance(table, dict):
         return None, f"{where}: `attachments` must be a table"

@@ -93,10 +93,11 @@ Refused (`attachment_blocked`, exit 2, with a `reason`):
   `line` CLI's own state, and any `messages.jsonl`. To forward a received file, the user copies it
   out first.
 - `sensitive_location`: system and application-data folders (macOS `~/Library` except
-  `CloudStorage` and `Mobile Documents`, `/Library`, `/etc`; Linux `/etc`, `/proc`, `/sys`, `/dev`,
+  `CloudStorage` and `Mobile Documents`, `/Library`, `/etc`, `/dev`; Linux `/etc`, `/proc`, `/sys`, `/dev`,
   `/var/lib`, `/var/log`, ...; Windows `AppData` except the temp folder, `ProgramData`, `Windows`).
 - `sensitive_name` (key, password and session files such as `id_rsa*`, `*.pem`, `token.json`),
-  `private_key` (a PEM, OpenSSH, PuTTY or age private key, whatever the file is called),
+  `private_key` (a PEM, OpenSSH, PuTTY or age private key anywhere in the file, whatever the file
+  is called; only plain text is recognised, not a key inside a zip or in another encoding),
   `network_path` (Windows loopback or administrative shares).
 - `outside_allowed_dirs` and `config_invalid`, see below.
 
@@ -109,9 +110,15 @@ The user may also limit sending to some folders in `config.toml`:
 allowed_dirs = ["~/Downloads", "~/Documents/outbox"]
 ```
 
-Without the key any folder is allowed (the refusals above still apply); `[]` allows none. A mistake
-in this table, or a `config.toml` that cannot be parsed, refuses every attachment
-(`config_invalid`) and leaves the other settings in force.
+Without the key any folder is allowed (the refusals above still apply); `[]` allows none. A wrong
+key or value in this table, a misspelt table name, or `allowed_dirs` under another heading refuses
+every attachment (`config_invalid`) and leaves the other settings in force.
+
+That holds only while the file is valid TOML. A syntax error (or an invalid value in another table)
+also refuses every attachment, but drops **every** setting: `archive_root` goes back to the default
+folder, so the next sync would start a second archive there. On Windows write folders with forward
+slashes or in single quotes (`"C:/Users/me/out"` or `'C:\Users\me\out'`): `"C:\Users\me\out"` in
+double quotes is a syntax error. After editing the file, run `setup.py --doctor`.
 
 What gets sent is a private temporary copy of the exact bytes that were hashed, so editing or
 replacing the source after the check does not change the message.

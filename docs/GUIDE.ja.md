@@ -125,7 +125,7 @@ Claude は、プラグインの `skills/media-digest/scripts` フォルダから
 | `render.quiet_gap_days` | `messages.md` で、隣り合う2件のメッセージがこの日数より離れているとき「no messages for X days」の行を挿入します（既定 3。`0` で無効） |
 | `watch.vip_chats` | 新着があると `watch.py` が通知を出すチャット（名前または完全なID）。例：`["Alice", "Project Team"]` |
 | `watch.archive_chats` | すでにアーカイブフォルダがあるチャットに加えて `watch.py` がアーカイブしてよいチャット（名前または完全なID）。それ以外のチャットは無視されます |
-| `attachments.allowed_dirs` | 任意：一斉送信の添付はこれらのフォルダのファイルに限ります（例 `["~/Downloads"]`）。未設定：どのフォルダでも可（常に拒否されるものを除く）。`[]`：ファイル送信なし。ここに誤りがあるとすべてのファイルを拒否し、他の設定はそのまま有効です |
+| `attachments.allowed_dirs` | 任意：一斉送信の添付はこれらのフォルダのファイルに限ります（例 `["~/Downloads"]`）。未設定：どのフォルダでも可（常に拒否されるものを除く）。`[]`：ファイル送信なし。ここの名前や値に誤りがあるとすべてのファイルを拒否し、他の設定はそのまま有効です。ただしファイルの構文エラーの場合は、`archive_root` を含むすべての設定が無効になります。Windows のパスはスラッシュか単一引用符で書いてください：`["C:/Users/me/out"]` または `['C:\Users\me\out']` |
 
 **`media-digest`**（Windows では `%APPDATA%\media-digest\config.toml`、それ以外では `~/.config/media-digest/config.toml`。`MEDIA_DIGEST_CONFIG` で変更できます）：
 
