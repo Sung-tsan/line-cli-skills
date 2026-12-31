@@ -101,13 +101,13 @@ def test_resolve_falls_back_to_active_listing_when_search_fails(fake_line):
         ]
     )
     payload, code = lineq.resolve_name("team")
-    assert code == 0 and payload["status"] == "resolved" and payload["id"] == GID
-    assert payload["matched_by"] == "substring" and payload["incomplete"] is True
+    assert code == 3 and payload["status"] == "incomplete" and "id" not in payload
+    assert payload["failed_searches"][0]["active_only"] is True
     assert [c["id"] for c in payload["candidates"]] == [GID]
     assert chatlist.FALLBACK_WARNING in payload["warnings"]
 
 
-def test_resolve_fallback_exact_match_resolves_but_flags_incomplete(fake_line):
+def test_resolve_fallback_exact_match_is_incomplete(fake_line):
     fake_line.scenario(
         [
             rule(["chats", "--search", "Team Alpha", "--json"], responses=[SEARCH_FAILS]),
@@ -119,10 +119,12 @@ def test_resolve_fallback_exact_match_resolves_but_flags_incomplete(fake_line):
         ]
     )
     payload, code = lineq.resolve_name("Team Alpha")
-    assert code == 0 and payload["id"] == GID and payload["incomplete"] is True
+    assert code == 3 and payload["status"] == "incomplete" and "id" not in payload
+    assert payload["candidates"][0]["id"] == GID
+    assert chatlist.FALLBACK_WARNING in payload["warnings"]
 
 
-def test_resolve_fallback_nothing_found(fake_line):
+def test_resolve_fallback_nothing_found_is_incomplete(fake_line):
     fake_line.scenario(
         [
             rule(["chats", "--search", "nope", "--json"], responses=[SEARCH_FAILS]),
@@ -131,7 +133,8 @@ def test_resolve_fallback_nothing_found(fake_line):
         ]
     )
     payload, code = lineq.resolve_name("nope")
-    assert code == 4 and payload["status"] == "not_found"
+    assert code == 3 and payload["status"] == "incomplete" and payload["candidates"] == []
+    assert chatlist.FALLBACK_WARNING in payload["warnings"]
 
 
 def test_resolve_keeps_original_error_when_fallback_also_fails(fake_line):

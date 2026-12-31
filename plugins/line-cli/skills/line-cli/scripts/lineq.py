@@ -6,10 +6,12 @@ Subcommands
   run [opts] -- LINE_ARGS Run `line LINE_ARGS` and return {ok, exit_code, data, error}.
 
 Exit codes
-  0  success (resolve: exactly one exact or substring match; run: line succeeded or partial result)
+  0  success (resolve: both searches succeeded with exactly one exact or substring match;
+     run: line succeeded or partial result)
   1  `line` failed or could not be run (see "error")
   2  usage error
-  3  needs a decision: resolve found several/inexact matches, or run needs --yes
+  3  needs a decision: resolve found several/inexact matches or its lookup was incomplete (a
+     search failed, so nothing is picked), or run needs --yes
   4  resolve: nothing matched
 """
 
@@ -34,6 +36,9 @@ EXIT_OK, EXIT_FAIL, EXIT_USAGE, EXIT_DECIDE, EXIT_NOT_FOUND = 0, 1, 2, 3, 4
 
 FULL_ID = re.compile(r"^(?:[uUcCrR][A-Za-z0-9_-]{43}|[ucr][0-9a-f]{32})$")
 KIND_BY_PREFIX = {"u": "direct", "c": "group", "r": "room"}
+# One extra round for searches still busy after run_line's own retries (waits via runner._sleep).
+RESOLVE_BUSY_WAIT = 5.0
+RETRYABLE_KINDS = {"busy", "network", "timeout"}
 
 
 def _norm(text: str) -> str:
@@ -70,6 +75,15 @@ def _collect(result: runner.LineResult, source: str) -> list[dict[str, Any]]:
     return out
 
 
+def _failure_kind(result: runner.LineResult) -> str | None:
+    """Why this search cannot be trusted to have returned every match, or None when it can."""
+    if not result.ok:
+        return result.error.kind if result.error else "error"
+    if not isinstance(result.data, list):
+        return "bad_output"
+    return "partial" if result.partial else None
+
+
 def resolve_name(
     name: str, *, config=None, binary: str | None = None
 ) -> tuple[dict[str, Any], int]:
@@ -99,12 +113,26 @@ def resolve_name(
             EXIT_OK,
         )
 
-    results = {}
-    for source, argv in (
-        ("chats", ["chats", "--search", query, "--json"]),
-        ("contacts", ["contacts", "--search", query, "--json"]),
-    ):
-        results[source] = runner.run_line(argv, config=config, binary=binary)
+    searches = {
+        "chats": ["chats", "--search", query, "--json"],
+        "contacts": ["contacts", "--search", query, "--json"],
+    }
+    results = {
+        source: runner.run_line(argv, config=config, binary=binary)
+        for source, argv in searches.items()
+    }
+    # A briefly held session lock must not turn into an active-only search: wait once, retry.
+    busy = [s for s, r in results.items() if not r.ok and _failure_kind(r) == "busy"]
+    if busy:
+        runner._sleep(RESOLVE_BUSY_WAIT)
+        for source in busy:
+            results[source] = runner.run_line(searches[source], config=config, binary=binary)
+    # Noted before the fallback below replaces a failed chats result with an ok one.
+    lost: dict[str, dict[str, Any]] = {
+        source: {"source": source, "kind": kind}
+        for source, result in results.items()
+        if (kind := _failure_kind(result))
+    }
 
     warnings: list[str] = []
     fallback_rows: list[dict[str, Any]] | None = None
@@ -127,6 +155,7 @@ def resolve_name(
                 command=results["chats"].command,
             )
             warnings.append(chatlist.FALLBACK_WARNING)
+            lost["chats"]["active_only"] = True
     failures = {s: r for s, r in results.items() if not r.ok}
     if len(failures) == len(results):
         first = next(iter(failures.values()))
@@ -173,47 +202,55 @@ def resolve_name(
     base: dict[str, Any] = {"query": name, "candidates": candidates}
     if warnings:
         base["warnings"] = warnings
+    suffix = ""
+    if lost:
+        base["incomplete"] = True
+        base["failed_searches"] = list(lost.values())
+        suffix = " The search was incomplete, so this list may be missing chats."
+    # With a search missing, a lone hit (or none) proves nothing: never pick it, never "not found".
+    if lost and (len(exact) == 1 or (not exact and len(candidates) <= 1)):
+        return {
+            **base,
+            "status": "incomplete",
+            "retryable": any(f["kind"] in RETRYABLE_KINDS for f in lost.values()),
+            "message": "The lookup was incomplete (a search failed), so nothing was picked: other "
+            "chats with this name may exist. If retryable is true, run resolve again shortly; "
+            "otherwise show the candidates to the user and use the full chat ID they choose. "
+            "Never pick one yourself.",
+        }, EXIT_DECIDE
     if len(exact) == 1:
         only = exact[0]
-        found = {
+        return {
             **base,
             "status": "resolved",
             "id": only["id"],
             "name": only["name"],
             "type": only["type"],
-        }
-        if (
-            failures or fallback_rows is not None
-        ):  # one search failed, so a second exact match may be hiding
-            found["incomplete"] = True
-        return found, EXIT_OK
+        }, EXIT_OK
     if not exact and len(candidates) == 1:
         # a single substring hit: nothing to choose from, so do not make the user pick
         only = candidates[0]
-        found = {
+        return {
             **base,
             "status": "resolved",
             "matched_by": "substring",
             "id": only["id"],
             "name": only["name"],
             "type": only["type"],
-        }
-        if failures or fallback_rows is not None:
-            found["incomplete"] = True
-        return found, EXIT_OK
+        }, EXIT_OK
     if len(exact) > 1:
         return {
             **base,
             "status": "ambiguous",
             "message": f"{len(exact)} chats or contacts have exactly that name; ask the user "
-            "which one and use its full ID.",
+            f"which one and use its full ID.{suffix}",
         }, EXIT_DECIDE
     if candidates:
         return {
             **base,
             "status": "candidates",
             "message": "No exact match, but these names contain the text. Ask the user to "
-            "pick one and use its full ID.",
+            f"pick one and use its full ID.{suffix}",
         }, EXIT_DECIDE
     return {
         **base,
@@ -299,7 +336,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="lineq.py",
         description=(__doc__ or "").split("\n\n")[0],
-        epilog="Exit codes: 0 ok, 1 failure, 2 usage, 3 needs decision/confirmation, 4 not found.",
+        epilog="Exit codes: 0 ok, 1 failure, 2 usage, 3 needs decision/confirmation or the lookup "
+        "was incomplete, 4 not found.",
     )
     sub = parser.add_subparsers(dest="cmd", required=True)
 

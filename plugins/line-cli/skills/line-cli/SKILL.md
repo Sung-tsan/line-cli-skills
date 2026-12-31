@@ -41,7 +41,8 @@ Python 3.11 or newer is required;
 if only an older Python exists, tell the user and offer to help install a newer one.
 
 Shared exit codes: `0` ok, `1` failed, `2` usage error, `3` needs the user (a confirmation, a
-choice, or a manual step), `4` (`lineq.py resolve` and `sync.py` only) no chat matched.
+choice, an incomplete name lookup, or a manual step), `4` (`lineq.py resolve` and `sync.py` only)
+no chat matched.
 
 ## First-run flow
 
@@ -97,10 +98,16 @@ everything and gives a plain-language fix for each problem. More detail (login m
 
 1. **Find the chat.** Never guess an ID:
    `python "<SKILL_DIR>/scripts/lineq.py" resolve "NAME"`
-   - `status: resolved` (exit 0): use `id` and `name`. This includes a single partial-name match
+   - `status: resolved` (exit 0): both searches succeeded; use `id` and `name`. LINE can leave a
+     chat's name empty and a search then skips that chat silently, so always show the user the
+     name, type and ID before any write. This includes a single partial-name match
      (`matched_by: "substring"`); there is nothing to choose, just state which chat you picked.
    - `ambiguous` or `candidates` (exit 3): list the options by name and type (group, direct, room)
-     and ask the user which one. Never choose for them.
+     and ask the user which one. Never choose for them. With `incomplete: true` the list may be
+     missing chats: say so.
+   - `incomplete` (exit 3): a search failed, so nothing was picked, even if one candidate looks
+     right. If `retryable` is true, run resolve once more shortly; otherwise show the candidates
+     (name, type, ID) and let the user choose, then use that full ID. Never pick one yourself.
    - `not_found` (exit 4): say so and ask for another spelling.
    A full ID (starts with `u`, `c` or `r`) can be used as is.
 2. **Sync, then read the archive.** This is the normal way to read a chat:
@@ -306,8 +313,8 @@ with `--yes`. Never build a loop of `send` calls yourself.
    ```
    (`--text "..."` also works for short single-line text.) Every entry is resolved like
    `lineq.py resolve`, but stricter: only an exact name or a full ID counts; a partial name, several
-   matches, no match, or an **incomplete** lookup (a search failed upstream, so a second chat with
-   that name could be hiding) end up in `unresolved`, nothing can be sent, and the exit code is
+   matches, no match, or an **incomplete** lookup (a search failed, so another chat with that name
+   could be hiding, also when nothing was found) end up in `unresolved`, nothing can be sent, and the exit code is
    `3` (`4` when all of them matched nothing). Ask the user to fix those entries: an exact name
    or, always safe, the full chat ID (`candidates` lists the IDs). A full ID never needs a
    lookup, so it works even when name searches fail. Then dry-run again.
@@ -367,7 +374,8 @@ Options: `--types image,video,audio,file`, `--max-bytes N`, `--no-download` (tex
 LABEL` (folder label when CHAT is an ID), `--max-pages N` (history pages per run, default 10),
 `--backfill` (keep paging back until LINE has no older history, bounded by `--max-pages`; use it
 when the user wants older history than the archive has). Exit codes are the shared ones: `3` means the name is
-ambiguous (ask the user, then use the full ID), `4` nothing found, `1` failure (`error.kind`). With
+ambiguous or its lookup was incomplete (nothing is synced; ask the user, then use the full ID),
+`4` nothing found, `1` failure (`error.kind`). With
 `--all`, one failing chat does not stop the others (exit `1`, listed under `failed`).
 
 The summary JSON has `chat`, `chat_id`, `archive_dir`, `messages_md`, `new_messages`,

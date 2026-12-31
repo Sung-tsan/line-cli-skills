@@ -23,6 +23,9 @@ Chats listed as VIP (`[watch] vip_chats` in config.toml, and/or --vip) show a Wi
 new incoming message: chat, sender and a short preview. Elsewhere, or if the toast fails, a log
 line (chat and sender, no text) goes to stderr instead.
 
+A VIP or archive name whose lookup did not complete (a search failed) is skipped, never guessed:
+one notification at start names those entries, and the summary lists them in "skipped_entries".
+
 Diagnostics go to stderr (message text is never logged). One JSON summary is printed on stdout
 when it stops.
 
@@ -885,11 +888,13 @@ def resolve_vip(
     config: Config,
     emit: Callable[[str], None] = log,
     what: str = "VIP",
+    skipped: list[dict[str, str]] | None = None,
 ) -> dict[str, str]:
     """``{chat_id: label}`` for the VIP / archive entries (chat names or full IDs).
 
     A name must resolve to exactly one chat; ambiguous or unknown entries are reported on stderr
-    and skipped, never guessed.
+    and skipped, never guessed. Entries skipped because the lookup itself did not complete (a
+    search failed) are also appended to ``skipped`` as ``{"list": what, "entry": name}``.
     """
     from lineq import FULL_ID, resolve_name  # same folder; imported late to keep --help fast
 
@@ -900,6 +905,10 @@ def resolve_vip(
             vip[bare] = ""  # label filled in from the archive when needed
             continue
         payload, _ = resolve_name(entry, config=config)
+        status = payload.get("status")
+        # "error": both searches failed; "incomplete" (or the flag): at least one did
+        if skipped is not None and (payload.get("incomplete") or status in ("incomplete", "error")):
+            skipped.append({"list": what, "entry": entry})
         if payload.get("status") == "resolved" and payload.get("matched_by") == "substring":
             emit(
                 f"warning: {what} entry {entry!r} ignored: it matches only part of the name "
@@ -908,12 +917,24 @@ def resolve_vip(
         elif payload.get("status") == "resolved":
             vip[payload["id"]] = payload.get("name") or entry
             emit(f"{what} chat {entry!r} resolved to {payload['id'][:7]}…")
+        elif status == "incomplete":
+            emit(
+                f"warning: {what} entry {entry!r} ignored: the chat search was incomplete; use the "
+                "full chat ID or restart watch"
+            )
         else:
             emit(
                 f"warning: {what} entry {entry!r} ignored ({payload.get('status')}): use the exact "
                 "chat name or the full chat ID"
             )
     return vip
+
+
+def notify_skipped(notifier: Notifier, skipped: list[dict[str, str]]) -> None:
+    """One notification naming the entries watch is not covering, so silence is not misread."""
+    names = ", ".join(f"{item['list']} {item['entry']!r}" for item in skipped)
+    text = f"not watching by name (chat lookup failed): {names}. Use full chat IDs or restart."
+    notifier.notify("LINE watch: entries skipped", text, fallback=text)
 
 
 # ---------------------------------------------------------------- command line
@@ -1036,14 +1057,18 @@ def main(argv: list[str] | None = None) -> int:
         return Syncer(config=config, options=options, binary=located.path)
 
     vip: dict[str, str] = {}
-    notifier: Notifier | None = None
+    skipped: list[dict[str, str]] = []
     if not args.no_notify:
-        vip = resolve_vip([*config.watch_vip_chats, *args.vip], config)
-        notifier = Notifier() if vip else None
+        vip = resolve_vip([*config.watch_vip_chats, *args.vip], config, skipped=skipped)
 
     archive_chats = resolve_vip(
-        [*config.watch_archive_chats, *args.archive], config, what="archive"
+        [*config.watch_archive_chats, *args.archive], config, what="archive", skipped=skipped
     )
+    notifier: Notifier | None = None
+    if not args.no_notify and (vip or skipped):
+        notifier = Notifier()
+        if skipped:
+            notify_skipped(notifier, skipped)
     loop = WatchLoop(
         config=config,
         make_syncer=make_syncer,
@@ -1073,6 +1098,7 @@ def main(argv: list[str] | None = None) -> int:
         max_restarts=args.max_restarts,
     )
     summary: dict[str, Any] = {"stopped": reason, "error": error, **loop.stats.to_dict()}
+    summary["skipped_entries"] = skipped
     if error and error.get("kind") == "watcher_running":
         summary["message"] = (
             "Another `line watch` is already running (only one can run at a time). Stop it, or "

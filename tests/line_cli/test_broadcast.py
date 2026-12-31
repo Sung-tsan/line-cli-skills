@@ -343,6 +343,7 @@ def test_incomplete_name_lookup_is_not_resolved_but_a_full_id_is(
     (item,) = out["unresolved"]
     assert item["query"] == "Alice" and item["status"] == "incomplete"
     assert "full chat ID" in item["message"] and item["candidates"][0]["id"] == ALICE
+    assert item["failed_searches"] == [{"source": "chats", "kind": "error", "active_only": True}]
     assert [r["id"] for r in out["recipients"]] == [BOB]  # the full ID is fine
     code, out = run(
         capsys, "--recipients", str(lst), "--text", "hi", "--yes", "--plan", out["plan"]
@@ -412,3 +413,19 @@ def test_encryption_required_stops_and_says_nothing_was_sent(
     assert first["error"]["kind"] == "encryption_required"
     assert first["may_have_been_delivered"] is False
     assert [r["status"] for r in out["results"][1:]] == ["not_attempted", "not_attempted"]
+
+
+def test_incomplete_lookup_with_no_hits_is_incomplete_not_not_found(
+    fake_line, tmp_path, capsys, delays
+):
+    lst = tmp_path / "l.txt"
+    lst.write_text("Zed\n", encoding="utf-8")
+    fake_line.scenario(
+        [
+            rule(["chats", "--search", "Zed", "--json"], stdout=[]),
+            rule(["contacts", "--search", "Zed", "--json"], exit=1, stderr="line: boom"),
+        ]
+    )
+    code, out = run(capsys, "--recipients", str(lst), "--text", "hi")
+    assert code == 3 and out["sent"] is False and sends(fake_line) == []
+    assert out["unresolved"][0]["status"] == "incomplete"

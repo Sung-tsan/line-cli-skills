@@ -139,9 +139,9 @@ def resolve_recipients(entries: list[str], config: Config) -> dict[str, Any]:
 
     Returns ``{resolved: [...], unresolved: [...], duplicates: [...]}``. Stricter than lineq for a
     bulk send: only an exact name match from a complete lookup, or a full ID, is accepted. A lone
-    partial match is ``inexact``; a name whose lookup was incomplete (one of the searches failed, so
-    a second chat with that name may be hiding) is ``incomplete``: the user fixes the list instead
-    of trusting a guess, and a full chat ID always resolves.
+    partial match is ``inexact``; a name whose lookup was incomplete (a search failed, so another
+    chat with that name may be hiding) is ``incomplete``, also when nothing was found: the user
+    fixes the list instead of trusting a guess, and a full chat ID always resolves.
     """
     from lineq import resolve_name  # same folder; imported late to keep --help fast
 
@@ -152,8 +152,7 @@ def resolve_recipients(entries: list[str], config: Config) -> dict[str, Any]:
     for entry in entries:
         payload, _code = resolve_name(entry, config=config)
         status = payload.get("status")
-        incomplete = status == "resolved" and bool(payload.get("incomplete"))
-        if status == "resolved" and payload.get("matched_by") != "substring" and not incomplete:
+        if status == "resolved" and payload.get("matched_by") != "substring":
             chat_id = payload["id"]
             if chat_id in seen:
                 duplicates.append({"query": entry, "id": chat_id, "same_as": seen[chat_id]})
@@ -167,7 +166,7 @@ def resolve_recipients(entries: list[str], config: Config) -> dict[str, Any]:
             }
             resolved.append(row)
             continue
-        if incomplete:  # a search failed: another chat with this exact name could be hiding
+        if status == "incomplete":  # a search failed: another chat with this name could be hiding
             kind = "incomplete"
         elif status == "resolved":  # a single partial-name hit: not good enough for a bulk send
             kind = "inexact"
@@ -183,10 +182,13 @@ def resolve_recipients(entries: list[str], config: Config) -> dict[str, Any]:
             item["candidates"] = candidates
         if payload.get("error"):
             item["error"] = payload["error"]
+        if payload.get("failed_searches"):
+            item["failed_searches"] = payload["failed_searches"]
         if kind == "incomplete":
             item["message"] = (
                 "The chat search was incomplete (a lookup failed), so another chat with this name "
-                "could exist. Use the full chat ID of the intended chat (see candidates)."
+                "could exist. Use the full chat ID of the intended chat (see candidates, if any), "
+                "or dry-run again in a moment if the failure was temporary."
             )
         unresolved.append(item)
     return {"resolved": resolved, "unresolved": unresolved, "duplicates": duplicates}

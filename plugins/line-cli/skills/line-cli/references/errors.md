@@ -150,7 +150,7 @@ message list and inform the user. Do not resend the file as a new message until 
 | `LINE chat pagination returned an empty page before completion` | 1 | Read error. Retry once. |
 | `LINE returned an empty chat response` / `LINE returned no contact names` / `LINE returned an invalid contacts response` / `LINE returned inconsistent contact IDs` | 1 | Unexpected LINE response. Retry a read once, then report. |
 | `LINE returned no profile` | 1 | Same as above. |
-| `LINE request failed; check your connection and LINE account settings` from `chats --search` on an account with many chats | 1 | Upstream names ALL chats (inactive ones too) in batches and one failing batch fails the search, even when the network is fine. `lineq.py resolve` and `sync.py` fall back to `chats --limit 0 --show-ids` (active chats only; parsed by `linecore/chatlist.py`) and add the warning `searched active chats only (line chats --search failed upstream)`. Inactive chats are then only reachable by full ID. Do not retry the search. |
+| `LINE request failed; check your connection and LINE account settings` from `chats --search` on an account with many chats | 1 | Upstream names ALL chats (inactive ones too) in batches and one failing batch fails the search, even when the network is fine. `lineq.py resolve` and `sync.py` fall back to `chats --limit 0 --show-ids` (active chats only; parsed by `linecore/chatlist.py`) and add the warning `searched active chats only (line chats --search failed upstream)`. While the fallback is in use `resolve` returns `incomplete` (exit 3): the user confirms the chat and its full ID is used. Inactive chats are only reachable by full ID. Do not retry the search. |
 | `contacts --mid` fails for group members (`LINE request failed`), `messages.md` shows truncated `U...` IDs | 1 | Non-friend group members cannot be looked up as contacts. `sync.py` then reads names from the text output of `messages CHAT --limit 100 --show-ids` (`linecore/msgtext.py`, once per sync) and caches them in `contacts.json`. Members who did not write in the latest 100 messages stay unnamed. |
 
 ### Attachments (download)
@@ -272,6 +272,8 @@ with `messages --details --json`. Only the case below fails.
 - **What the skill does (already worked around):** `lineq.py resolve` and `sync.py` fall back to the
   active-chat listing (`linecore/chatlist.py`, warning `searched active chats only`) and read group
   sender names from the `messages` text output (`linecore/msgtext.py`). See "Reading and history".
+  A name lookup made this way is `incomplete`, never `resolved` or `not_found`: show the candidates
+  and use the full ID the user confirms.
 
 ## Quick reference: what not to retry
 

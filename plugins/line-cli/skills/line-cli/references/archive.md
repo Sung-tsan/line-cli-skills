@@ -33,7 +33,8 @@ sync.py --all [same options]
 ```
 
 - `CHAT` is a chat name (resolved like `lineq.py resolve`) or a full ID (`id:` prefix allowed).
-  An ambiguous name exits `3` with the candidates; no match exits `4`.
+  An ambiguous name, or a lookup that was incomplete (a search failed), exits `3` with the
+  candidates and syncs nothing; no match exits `4`.
 - `--types` and `--max-bytes` override `download.types` and `download.max_bytes` for this run.
   `--no-download` archives text only; attachments then show as "not downloaded" and are picked up
   by a later sync while they are still inside the range it fetches (at least the latest 100 messages).
@@ -51,7 +52,7 @@ sync.py --all [same options]
   Output: `{"all": true, "total": N, "chats": [summary, ...], "failed": [{chat_id, error}]}`.
 - Output is always one JSON document on stdout. `--json` is accepted and changes nothing.
 - Exit codes: `0` ok, `1` line failed or archive not writable (`error.kind`), `2` usage, `3`
-  ambiguous chat, `4` no such chat.
+  ambiguous chat or incomplete lookup, `4` no such chat.
 
 ## Archive layout
 

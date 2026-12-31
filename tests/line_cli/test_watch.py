@@ -13,7 +13,7 @@ import pytest
 from linecore import store
 from linecore.config import config_path, load_config_safe
 
-from .helpers import load_script, rule
+from .helpers import load_script, resp, rule
 from .sync_helpers import (
     ALICE,
     BOB,
@@ -350,6 +350,62 @@ def test_vip_config_and_cli_resolution(fake_line, archive_root):
     vip = watch.resolve_vip(["Team", "Nobody", OTHER, "Team"], config, messages.append)
     assert vip == {CHAT: "Team", OTHER: ""}
     assert any("Nobody" in m and "ignored" in m for m in messages)
+
+
+def incomplete_team_rules():
+    """ "Team" has one exact hit but the contacts search fails."""
+    return [
+        rule(
+            ["chats", "--search", "Team", "--json"],
+            stdout=[{"id": CHAT, "type": 0, "unread_count": 0, "name": "Team"}],
+        ),
+        rule(["contacts", "--search", "Team", "--json"], exit=1, stderr="line: boom"),
+    ]
+
+
+def test_resolve_vip_skips_incomplete_entry(fake_line, archive_root):
+    config, _ = load_config_safe()
+    fake_line.scenario(incomplete_team_rules())
+    for what in ("VIP", "archive"):
+        messages, skipped = [], []
+        vip = watch.resolve_vip(["Team", OTHER], config, messages.append, what, skipped)
+        assert vip == {OTHER: ""}
+        assert "incomplete" in messages[0] and "full chat ID" in messages[0]
+        assert skipped == [{"list": what, "entry": "Team"}]
+
+
+def test_resolve_vip_records_a_lookup_that_failed_completely(fake_line, archive_root):
+    config, _ = load_config_safe()
+    fail = resp(1, "", "line: boom")
+    fake_line.scenario(
+        [rule(prefix=["chats"], responses=[fail]), rule(prefix=["contacts"], responses=[fail])]
+    )
+    skipped = []
+    assert watch.resolve_vip(["Team"], config, lambda _m: None, skipped=skipped) == {}
+    assert skipped == [{"list": "VIP", "entry": "Team"}]
+
+
+@pytest.mark.parametrize("option", ["--vip", "--archive"])
+def test_main_notifies_about_entries_skipped_by_an_incomplete_lookup(
+    fake_line, archive_root, capsys, monkeypatch, option
+):
+    notifier = RecordingNotifier()
+    monkeypatch.setattr(watch, "Notifier", lambda: notifier)  # never a real toast in tests
+    fake_line.scenario(incomplete_team_rules() + watch_rules(stdout=""))
+    watch.main(["--max-restarts", "0", "--no-initial-sync", option, "Team"])
+    out = json.loads(capsys.readouterr().out)
+    what = "VIP" if option == "--vip" else "archive"
+    assert out["skipped_entries"] == [{"list": what, "entry": "Team"}]
+    ((_title, body),) = notifier.shown
+    assert f"{what} 'Team'" in body and f"{what} 'Team'" in notifier.fallbacks[0]
+
+
+def test_main_no_notify_still_reports_skipped_entries(fake_line, archive_root, capsys, monkeypatch):
+    monkeypatch.setattr(watch, "Notifier", lambda: pytest.fail("--no-notify must not notify"))
+    fake_line.scenario(incomplete_team_rules() + watch_rules(stdout=""))
+    watch.main(["--max-restarts", "0", "--no-initial-sync", "--no-notify", "--archive", "Team"])
+    out = json.loads(capsys.readouterr().out)
+    assert out["skipped_entries"] == [{"list": "archive", "entry": "Team"}]
 
 
 # ------------------------------------------------------------------ notifier

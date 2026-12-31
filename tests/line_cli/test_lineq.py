@@ -5,7 +5,7 @@ import sys
 
 import pytest
 
-from .helpers import GID, NOT_LOGGED_IN, SCRIPTS, UID, load_script, resp, rule
+from .helpers import BUSY, GID, NOT_LOGGED_IN, SCRIPTS, UID, load_script, resp, rule
 
 lineq = load_script("lineq")
 
@@ -99,7 +99,7 @@ def test_resolve_single_substring_match_resolves(fake_line):
     assert len(payload["candidates"]) == 1
 
 
-def test_resolve_single_substring_match_keeps_incomplete_flag(fake_line):
+def test_resolve_incomplete_single_substring_match_is_not_resolved(fake_line):
     fake_line.scenario(
         [
             rule(["chats", "--search", "Bo", "--json"], exit=1, stderr="LINE request failed"),
@@ -107,7 +107,9 @@ def test_resolve_single_substring_match_keeps_incomplete_flag(fake_line):
         ]
     )
     payload, code = lineq.resolve_name("Bo")
-    assert code == 0 and payload["id"] == UID and payload["incomplete"] is True
+    assert code == 3 and payload["status"] == "incomplete" and "id" not in payload
+    assert payload["candidates"][0]["id"] == UID
+    assert [f["source"] for f in payload["failed_searches"]] == ["chats"]
 
 
 def test_resolve_not_found(fake_line):
@@ -127,7 +129,8 @@ def test_resolve_cjk_names(fake_line):
     assert code == 0 and payload["id"] == UID
 
 
-def test_resolve_one_search_failing_flags_incomplete(fake_line):
+def test_resolve_one_search_failing_is_incomplete(fake_line):
+    """One exact match, one failed search: a second chat with that name may be hiding."""
     fake_line.scenario(
         [
             chats_rule("Alice", [chat(UID, "Alice")]),
@@ -135,7 +138,127 @@ def test_resolve_one_search_failing_flags_incomplete(fake_line):
         ]
     )
     payload, code = lineq.resolve_name("Alice")
-    assert code == 0 and payload["incomplete"] is True and payload["warnings"]
+    assert code == 3 and payload["status"] == "incomplete" and payload["warnings"]
+    assert not {"id", "name", "type", "matched_by"} & set(payload)
+    assert payload["incomplete"] is True and payload["retryable"] is False
+    assert payload["candidates"][0]["id"] == UID
+
+
+@pytest.fixture
+def waits(monkeypatch):
+    """Record every retry wait instead of sleeping."""
+    slept: list[float] = []
+    monkeypatch.setattr(lineq.runner, "_sleep", slept.append)
+    return slept
+
+
+def search_calls(fake_line, command):
+    return [a for a in fake_line.argv_calls() if a[:2] == [command, "--search"]]
+
+
+def test_resolve_busy_search_retries_after_wait_and_resolves(fake_line, waits):
+    rows = [chat(UID, "Alice", 9)] + [
+        chat("C" + letter * 43, f"Alice {letter}", 1) for letter in "DEF"
+    ]
+    fake_line.scenario(
+        [
+            rule(
+                ["chats", "--search", "Alice", "--json"],
+                responses=[BUSY, BUSY, BUSY, resp(0, rows)],
+            ),
+            contacts_rule("Alice", []),
+        ]
+    )
+    payload, code = lineq.resolve_name("Alice")
+    assert code == 0 and payload["status"] == "resolved" and payload["id"] == UID
+    assert len(payload["candidates"]) == 4 and waits.count(lineq.RESOLVE_BUSY_WAIT) == 1
+    assert "incomplete" not in payload and "warnings" not in payload
+    assert not any("--show-ids" in a for a in fake_line.argv_calls())
+
+
+def test_resolve_busy_twice_is_incomplete_retryable(fake_line, waits):
+    listing = (
+        "UPDATED           UNREAD  TYPE     CHAT\n"
+        "2026-10-12 12:05       -  Direct   Alice\n"
+        f"                                        {UID}\n"
+    )
+    fake_line.scenario(
+        [
+            rule(["chats", "--search", "Alice", "--json"], responses=[BUSY]),
+            contacts_rule("Alice", [contact(UID, "Alice")]),
+            rule(["chats", "--limit", "0", "--show-ids"], stdout=listing),
+        ]
+    )
+    payload, code = lineq.resolve_name("Alice")
+    assert code == 3 and payload["status"] == "incomplete" and payload["retryable"] is True
+    assert payload["failed_searches"] == [{"source": "chats", "kind": "busy", "active_only": True}]
+    assert waits.count(lineq.RESOLVE_BUSY_WAIT) == 1
+
+
+def test_resolve_both_busy_shares_one_wait_then_errors(fake_line, waits):
+    fake_line.scenario(
+        [rule(prefix=["chats"], responses=[BUSY]), rule(prefix=["contacts"], responses=[BUSY])]
+    )
+    payload, code = lineq.resolve_name("Alice")
+    assert code == 1 and payload["status"] == "error" and payload["error"]["kind"] == "busy"
+    assert waits.count(lineq.RESOLVE_BUSY_WAIT) == 1
+
+
+def test_resolve_non_busy_failure_is_not_retried(fake_line, waits):
+    fake_line.scenario(
+        [
+            rule(["chats", "--search", "Alice", "--json"], exit=1, stderr="line: boom"),
+            contacts_rule("Alice", []),
+        ]
+    )
+    lineq.resolve_name("Alice")
+    assert len(search_calls(fake_line, "chats")) == 1 and lineq.RESOLVE_BUSY_WAIT not in waits
+
+
+def test_resolve_incomplete_with_no_hits_is_not_not_found(fake_line):
+    fake_line.scenario(
+        [
+            chats_rule("Zed", []),
+            rule(["contacts", "--search", "Zed", "--json"], exit=1, stderr="line: boom"),
+        ]
+    )
+    payload, code = lineq.resolve_name("Zed")
+    assert code == 3 and payload["status"] == "incomplete" and payload["candidates"] == []
+
+
+@pytest.mark.parametrize(
+    ("answer", "kind"),
+    [
+        ({"exit": 1, "stdout": [], "stderr": "line: 1 contact unavailable"}, "partial"),
+        ({"exit": 0, "stdout": "oops"}, "bad_output"),
+    ],
+)
+def test_resolve_untrustworthy_contacts_answer_is_incomplete(fake_line, answer, kind):
+    fake_line.scenario(
+        [
+            chats_rule("Alice", [chat(UID, "Alice")]),
+            rule(["contacts", "--search", "Alice", "--json"], **answer),
+        ]
+    )
+    payload, code = lineq.resolve_name("Alice")
+    assert code == 3 and payload["status"] == "incomplete"
+    assert payload["failed_searches"] == [{"source": "contacts", "kind": kind}]
+
+
+@pytest.mark.parametrize(
+    ("names", "status"), [(("Team", "team"), "ambiguous"), (("Team A", "Team B"), "candidates")]
+)
+def test_resolve_incomplete_several_hits_keeps_status_and_flags(fake_line, names, status):
+    fake_line.scenario(
+        [
+            chats_rule("Team", [chat(GID, names[0]), chat("C" + "D" * 43, names[1])]),
+            rule(["contacts", "--search", "Team", "--json"], exit=1, stderr="line: boom"),
+        ]
+    )
+    payload, code = lineq.resolve_name("Team")
+    assert code == 3 and payload["status"] == status and payload["incomplete"] is True
+    assert payload["failed_searches"][0]["source"] == "contacts"
+    assert payload["message"].endswith("this list may be missing chats.")
 
 
 def test_resolve_both_failing_reports_error(fake_line):
@@ -156,6 +279,17 @@ def test_resolve_full_id_short_circuits(fake_line):
     payload, _ = lineq.resolve_name("id:" + GID)
     assert payload["id"] == GID and payload["type"] == "group"
     assert fake_line.calls() == []
+
+
+def test_cli_resolve_incomplete_exits_3(fake_line):
+    fake_line.scenario(
+        [
+            chats_rule("Alice", [chat(UID, "Alice")]),
+            rule(["contacts", "--search", "Alice", "--json"], exit=1, stderr="line: boom"),
+        ]
+    )
+    code, out, _ = run_cli("resolve", "Alice")
+    assert code == 3 and out["status"] == "incomplete" and "id" not in out
 
 
 def test_resolve_empty_name_is_usage_error():

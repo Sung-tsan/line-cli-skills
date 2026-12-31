@@ -33,12 +33,13 @@ broadcast.py --recipients FILE (--text TEXT | --stdin) [--file PATH] --yes --pla
   sent first and the file second (`steps_per_recipient`).
 - **Dry run (default)**: resolves every entry with the same logic as `lineq.py resolve`, with one
   difference: a lone partial-name match is not accepted (`inexact`), because a bulk send should not
-  rest on a guess. A name whose lookup was **incomplete** (one of the two searches failed, which
-  currently happens often because `line chats --search` fails on some accounts) is not accepted
-  either: a second chat with the same name could be hiding. Use the full chat ID, which always
-  resolves without a lookup. Output: `recipients[]` (`query`, `id`, `name`, `type`),
+  rest on a guess. A name whose lookup was **incomplete** (a search failed, which happens on some
+  accounts because `line chats --search` fails there) is not accepted either, also when nothing was
+  found: another chat with the same name could be hiding. A search that is still `busy` is retried
+  once more after 5 s first. Use the full chat ID, which always resolves without a lookup. Output: `recipients[]` (`query`, `id`, `name`, `type`),
   `unresolved[]` (`query`, `status` = `ambiguous` | `inexact` | `incomplete` | `not_found` |
-  `error`, `candidates[]` with IDs, and a `message` for `incomplete`), `duplicates[]`, the
+  `error`, `candidates[]` with IDs, `failed_searches[]` when a search failed, and a `message` for
+  `incomplete`), `duplicates[]`, the
   `text`, the `file`, `delay_seconds` and `plan`. Nothing is sent, and no `send` is ever run.
 - Exit codes: `0` all resolved (dry run) or everything sent, `1` a send failed or `line` itself
   failed during lookup, `2` usage (bad list, empty or too long text, missing file, more than
@@ -160,6 +161,12 @@ vip_chats = ["Project Team", "Alice", "C0123456789abcdef0123456789abcdef"]
 name is resolved like `lineq.py resolve` but must be an exact name matching exactly one chat;
 a partial match, several matches or none skip the entry with a warning on stderr (never
 guessed). A full ID is used as is.
+
+An entry is also skipped when its lookup did not complete (a search failed), even if one chat has
+exactly that name. This is not silent: at start one notification names those entries (not with
+`--no-notify`), and the final JSON summary lists them in `skipped_entries`
+(`[{"list": "VIP" | "archive", "entry": NAME}]`, empty when none). The notification is a toast on
+Windows and only a stderr log line elsewhere. Put the full chat ID in the config, or restart watch.
 
 A notification is shown for a `message` event that is an incoming message of a VIP chat: not sent
 by the user (operation type 25, or `from` equal to the user's own MID), not older than 15 minutes

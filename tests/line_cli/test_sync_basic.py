@@ -199,6 +199,25 @@ def test_ambiguous_name_creates_nothing(fake_line, archive_root, capsys):
     assert count_calls(fake_line, "messages") == 0
 
 
+def test_incomplete_name_lookup_does_not_sync(fake_line, archive_root, capsys):
+    listing = (
+        "UPDATED           UNREAD  TYPE     CHAT\n"
+        "2026-10-12 12:05       -  Group    Team\n"
+        f"                                        {GID}\n"
+    )
+    fake_line.scenario(
+        base_rules(
+            rule(["chats", "--search", "Team", "--json"], exit=1, stderr="line: boom"),
+            rule(["contacts", "--search", "Team", "--json"], stdout=[]),
+            rule(["chats", "--limit", "0", "--show-ids"], stdout=listing),
+        )
+    )
+    code, out = run_sync(capsys, "Team")
+    assert code == 3 and out["status"] == "incomplete" and out["candidates"][0]["id"] == GID
+    assert not archive_root.exists()
+    assert count_calls(fake_line, "messages") == 0
+
+
 def test_unknown_name_exits_4(fake_line, archive_root, capsys):
     fake_line.scenario(
         base_rules(

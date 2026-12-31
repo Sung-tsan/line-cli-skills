@@ -18,7 +18,7 @@ Exit codes
   0  success (--all: every chat synced)
   1  `line` failed or could not be run (--all: at least one chat failed; the rest were synced)
   2  usage error
-  3  CHAT is ambiguous: ask the user which chat (candidates in the output)
+  3  CHAT is ambiguous or its lookup was incomplete: ask the user which chat (see candidates)
   4  CHAT matched nothing
 """
 
@@ -584,7 +584,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="sync.py",
         description="Archive LINE chats locally: messages.jsonl, messages.md and downloaded files.",
-        epilog="Exit codes: 0 ok, 1 failure, 2 usage, 3 ambiguous chat, 4 chat not found.",
+        epilog="Exit codes: 0 ok, 1 failure, 2 usage, 3 ambiguous chat or incomplete lookup, "
+        "4 chat not found.",
     )
     target = parser.add_mutually_exclusive_group(required=True)
     target.add_argument("chat", nargs="?", metavar="CHAT", help="chat name or full chat ID")
