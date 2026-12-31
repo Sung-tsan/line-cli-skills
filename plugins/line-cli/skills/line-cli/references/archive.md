@@ -40,7 +40,7 @@ sync.py --all [same options]
 - `--types` and `--max-bytes` override `download.types` and `download.max_bytes` for this run.
   `--no-download` archives text only. Do not use it just to save time: attachments then show as
   "not downloaded yet" and are lost unless a sync with downloads runs while LINE still has them
-  (about 14 days), see "Attachments without a file".
+  (files about 7 days, photos and videos about 14), see "Attachments without a file".
 - `--max-pages N` (default 10): history pages of 100 one run reads at most, per chat.
 - `--backfill`: keep paging back past the archive until LINE reports no older history
   (`exhausted`) or `--max-pages` is reached. Without it a first sync reads one page and a later
@@ -366,6 +366,7 @@ LINE still has it.
 2. Merge by message ID: new IDs are appended, known IDs refreshed. Nothing is ever deleted. From
    just before that until the run is finished, `unreported` in `state.json` holds the IDs of the new
    messages: if the process is killed, the next sync counts them in `new_messages`.
+   A sync or `watch.py` step that did not add them leaves them there.
 3. Rewrite `messages.md` and `state.json` (atomically: temp file, then rename) if there is anything to
    download, because downloads can take minutes.
 4. Download the attachments of the new messages whose type is allowed, then catch up on those that
@@ -375,15 +376,19 @@ LINE still has it.
    or storage problem stops the downloads; what is left is noted as `stopped`, not as failed. So does
    a file that cannot be written (`archive_unwritable`: disk full, no permission); the summary still
    comes, with a warning.
-5. Rewrite both files again, from what is on disk then.
+5. Rewrite both files again, from what is on disk then. A chat folder that the user deleted during the
+   downloads is not created again.
 
 Video and audio are not transcribed during sync; use `media-digest` on a single file when needed.
 
 ## Attachments without a file
 
-LINE serves about the last 14 days of a chat (observed, not promised by LINE), and `line download`
-finds a message only there, and only within the newest 1000 messages. After that a file cannot be
-saved any more.
+LINE serves about the last 14 days of a chat, and `line download` finds a message only there, and only
+within the newest 1000 messages. Generic files (content type 14: PDF, ZIP, documents) expire sooner,
+after about 7 days, although the message is still served (`expired`); photos and videos last about as
+long as the message; for audio this is assumed. All of this is observed, not promised by LINE. After
+that an attachment cannot be saved any more, so sync a busy chat with documents at least every few
+days.
 
 - Every sync leaves a record in `failed_files` of `state.json` for each archived attachment that has
   no file, whether or not it was in the fetched pages. Besides the failures of real attempts, `reason`
@@ -397,8 +402,9 @@ saved any more.
   are at most 15 days old, whether or not they are in the pages it just read: at most 20 older ones
   (archived by an earlier sync) per chat; those of new messages always come first and are not limited.
   With `--all` it runs once, after all chats, for at most 100 attachments. The first to expire comes
-  first, whichever chat it is in; then the ones that failed before; last those in the day of margin,
-  which LINE has probably dropped. No new download starts after 60 seconds per chat or 300 per run.
+  first (7 days for files, 14 for the rest), whichever chat it is in; then the ones that failed before;
+  last those that LINE has probably dropped (files over 7 days old, and the day of margin). They get
+  their one attempt all the same. No new download starts after 60 seconds per chat or 300 per run.
   `--no-download`, the types and the size limit apply as usual. Nothing is asked for when LINE
   returned no message at all for the chat, or when the message is marked possibly unsent.
 - A failure of one attachment does not end the catch-up. A login, storage or disk problem, a network
@@ -408,7 +414,8 @@ saved any more.
   sync, then after 6, 12, 24 and 48 hours. Network errors and `busy` do not count. `interrupted` does:
   it is noted before each download and stays when the process is killed during it, so the next sync
   tries the others first.
-- `undecryptable` (this login has no key for it, or the data is damaged) is final after two attempts,
+- `undecryptable` (this login has no key for it, or the data is damaged) is final after two such
+  answers (`undecryptable_tries`; interrupted downloads and other errors do not count),
   `message_not_found` and `lookup_incomplete` (more than 1000 newer messages) after one, unless the
   message is in the pages just read. A lookup that only ran out of time is tried again.
 - `watch.py` keeps the records when it re-renders a chat, adds missing ones at its next full sync, and
@@ -433,7 +440,7 @@ read), `new_files[]`
 
 - `count`: attachments without a file that a later sync can still fetch; `reasons`: the same split by
   reason (`{"no_download": 3, "queued": 2}`, or the reason of a failed attempt that will be repeated);
-  `oldest`: the time of the oldest one (UTC), which is lost first, or `null`.
+  `oldest`: the time of the oldest one (UTC), or `null`. A newer file can be lost before an older photo.
 - `lost`: attachments that were never saved and can no longer be fetched. Only a number, never a
   warning. `external` ones, and `too_large` ones while the size limit is not raised above the recorded
   one, are in neither number. Nor are those of a type that `config.toml` switches off, once they are

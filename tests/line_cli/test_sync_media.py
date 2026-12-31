@@ -387,7 +387,8 @@ def test_no_download_is_recorded_and_caught_up_outside_the_newest_page(
     assert (missing["count"], missing["reasons"], missing["lost"]) == (1, {"no_download": 1}, 0)
     assert missing["oldest"] == sync.iso_utc(photo["created_time"])
     (warning,) = out["warnings"]
-    assert "1 attachment(s)" in warning and "14 days" in warning and "--no-download" in warning
+    assert "1 attachment(s)" in warning and "--no-download" in warning
+    assert media.RETENTION in warning
     folder = archive_dir(archive_root)
     assert state_reasons(folder) == {"11": "no_download"}
     assert "[Image] not downloaded yet" in (folder / "messages.md").read_text(encoding="utf-8")
@@ -707,6 +708,42 @@ def test_probably_expired_files_never_starve_the_living(
     assert out["missing_files"]["lost"] == 2  # 10, and 30 that was not even tried
 
 
+EXPIRED = "line: attachment is no longer available from LINE"
+
+
+def pdf(mid, days):
+    return aged(att(mid, 0, 14, file_name="a.pdf"), days)
+
+
+@pytest.mark.parametrize("new", [False, True])
+def test_a_file_that_expires_soon_comes_before_older_photos(fake_line, archive_root, capsys, new):
+    """LINE keeps generic files for about 7 days only, also when it still serves the message."""
+    rows = [pdf(10, 9), aged(att(11, 0), 13.2), aged(att(12, 0, 2), 9), pdf(13, 6.5), pdf(14, 1)]
+    folder = seed(archive_root, *([] if new else rows))
+    rules = [download_rule(r["id"]) for r in rows[1:]] + [download_error(10, EXPIRED)]
+    window = Seq([*rows, NEWEST], [NEWEST]) if new else [NEWEST]
+    fake_line.scenario(base_rules(*rules, messages_rule(window)))
+    _, out = run_sync(capsys, CHAT, "--name", "G")
+    # 10 has probably expired: last, but that is an observation, so it gets its one attempt
+    assert downloads(fake_line) == ["13", "11", "12", "14", "10"]
+    assert (out["missing_files"]["count"], out["missing_files"]["lost"]) == (0, 1)
+    run_sync(capsys, CHAT, "--name", "G")
+    assert len(downloads(fake_line)) == 5 and state_reasons(folder) == {"10": "expired"}
+
+
+def test_probably_expired_files_wait_behind_the_living_and_are_not_skipped(
+    fake_line, archive_root, capsys, monkeypatch
+):
+    monkeypatch.setattr(sync, "CATCH_UP_LIMIT", 2)
+    seed(archive_root, *[pdf(10 + i, 13 - i) for i in range(3)], aged(att(20, 0), 1))
+    rules = [download_error(10, EXPIRED), download_rule(11, PDF), download_rule(12, PDF)]
+    fake_line.scenario(base_rules(*rules, download_rule(20), messages_rule([NEWEST])))
+    for expected in (["20", "10"], ["20", "10", "11", "12"]):
+        _, out = run_sync(capsys, CHAT, "--name", "G")
+        assert downloads(fake_line) == expected
+    assert out["missing_files"]["count"] == 0  # LINE still had two of them after all
+
+
 class Killed(BaseException):
     pass
 
@@ -774,6 +811,29 @@ def test_a_download_that_gets_the_sync_killed_does_not_block_the_others(
     with pytest.raises(Killed):
         sync.main([CHAT, "--name", "G"])
     assert failed_record(folder, 11)["tries"] == 3
+
+
+def test_an_interrupted_attempt_is_no_undecryptable_answer(
+    fake_line, archive_root, capsys, monkeypatch
+):
+    folder = seed(archive_root, aged(att(11, 0), 3))
+    fake_line.scenario(base_rules(download_error(11, UNDECRYPTABLE), messages_rule([NEWEST])))
+
+    def killed_sync():
+        with monkeypatch.context() as patch:
+            kill_on(patch, "11")
+            with pytest.raises(Killed):
+                sync.main([CHAT, "--name", "G"])
+        hours_later(folder, 50)
+
+    for answers, count in ((1, 1), (2, 0)):  # final after two answers, however often it was killed
+        killed_sync()
+        _, out = run_sync(capsys, CHAT, "--name", "G")
+        hours_later(folder, 50)
+        assert downloads(fake_line) == ["11"] * answers
+        assert out["missing_files"]["count"] == count
+    run_sync(capsys, CHAT, "--name", "G")
+    assert downloads(fake_line) == ["11"] * 2
 
 
 def test_a_sync_killed_during_its_first_download_reports_the_messages_later(
@@ -1143,3 +1203,9 @@ def test_a_type_left_out_of_one_run_is_not_called_switched_off(fake_line, archiv
 )
 def test_failure_texts(record, text):
     assert text in failure_text(record)
+
+
+def test_how_long_line_keeps_attachments_is_said_per_type():
+    assert "files" in media.RETENTION and "photos and videos" in media.RETENTION
+    assert media.RETENTION.index("7 days") < media.RETENTION.index("14")
+    assert media.RETENTION in failure_text({"reason": "aged_out"})

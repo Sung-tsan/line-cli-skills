@@ -167,8 +167,10 @@ why (`expired`, `over 20 MiB, not downloaded`, `external link`), and one nobody 
 `not downloaded yet`, `not downloaded (this type is switched off)` or, once it is too old,
 `not saved in time`.
 
-**Do not use `--no-download` just to save time.** LINE keeps attachments for only about 14 days; one
-that is not saved by then is lost for good. Use it only when the user wants text only. An ordinary
+**Do not use `--no-download` just to save time.** LINE keeps files (PDF, documents) for only
+about 7 days, photos and videos for about 14 (observed, not promised by LINE); what is not saved by
+then is lost for good. So a busy chat with documents needs a sync at least every few days: tell the
+user, or offer `watch.py`. Use `--no-download` only when the user wants text only. An ordinary
 sync also fetches attachments that an earlier sync left out, while LINE still has them. That can take
 minutes: give `sync.py` a timeout of at least 5 minutes, and run `--all` in the background or with
 10 minutes or more. A sync that is killed loses no message (the next one reports them as new); the
@@ -441,8 +443,8 @@ The summary JSON has `chat`, `chat_id`, `archive_dir`, `messages_md`, `new_messa
 - `failed_files`: say which attachments could not be saved and why.
 - `missing_files` (`count`, `reasons`, `oldest`, `lost`): attachments of this chat that have no file.
   `count` are the ones a later sync can still fetch. If a warning says some are not saved yet, do what
-  it says, normally the same sync again without `--no-download` or `--types`, before the `oldest` is
-  14 days old. One run fetches at most 20 older ones (archived by an earlier sync) per chat; those of
+  it says, normally the same sync again without `--no-download` or `--types`, soon: files are lost about 7
+  days after they were sent, photos and videos after about 14 (`oldest` is the oldest of any type). One run fetches at most 20 older ones (archived by an earlier sync) per chat; those of
   new messages always come first and are not limited. So repeat while `count` falls and `reasons`
   has `queued`. Exception: the user asked for text only. Then do not download; just say how many are
   missing and until when they can be saved, as you do for any you leave behind. Reasons without a

@@ -185,7 +185,7 @@ From `line`:
 | `This attachment is N bytes (M MiB), larger than the limit of ... MiB).` / `This album preview is larger than the limit of ...` (v0.9.1+) | 1 | Kind `attachment_too_large`; nothing was saved. The archive records it and does not ask again. Only if the user asks, download it to a new path with `--max-size` (not for album previews). |
 | `attachment exceeds the CLI limit of 20 MiB` (v0.9.0 and earlier) | 1 | Too large for the CLI. |
 | `Could not write the downloaded file; check the folder's free space and permissions.` | 1 | Local write failed. Report; check free space and the folder. |
-| `attachment is no longer available from LINE` | 1 | Object expired or removed. Tell the user. |
+| `attachment is no longer available from LINE` | 1 | Object expired (files after about 7 days, photos and videos after about 14) or removed. Tell the user. |
 | `LINE is still processing this attachment; try again later` | 1 | Retry later. Downloads are reads, so a retry is allowed. |
 | `Could not authenticate or decrypt the attachment.` / `attachment authentication failed; no data was output` / `encrypted attachment is truncated` | 1 | Kind `attachment_undecryptable`. Integrity check failed. Do not use the data. Report. `sync.py` tries once more, then records it as `undecryptable`. |
 | `Could not decrypt the attachment metadata.` / `encrypted attachment has no object ID` / `invalid attachment key material` / `attachment decryption key is unavailable` / `encrypted attachment key metadata is inconsistent` / `attachment storage metadata does not match its content type` | 1 | Kind `attachment_undecryptable`. This login has no key for it (for example a message from before the login), or the message is malformed. Report; do not retry. |

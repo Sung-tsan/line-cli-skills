@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, tzinfo
 from typing import Any
 
-from .media import LABEL, kind_of, lookup_timed_out
+from .media import LABEL, RETENTION, kind_of, lookup_timed_out
 from .store import safe_id
 
 SELF_LABEL = "Me"
@@ -43,7 +43,7 @@ FAILURE_TEXT = {
     "interrupted": "not downloaded yet (the download was interrupted)",
     "archive_unwritable": "not downloaded yet (it could not be written to the disk)",
     "undecryptable": "not saved, this login cannot decrypt it",
-    "aged_out": "not saved in time (LINE keeps attachments for only about 14 days)",
+    "aged_out": f"not saved in time ({RETENTION})",
     "message_not_found": "not saved, the message is no longer in LINE's history",
     "lookup_incomplete": "not saved, too far back in LINE's history to be found",
 }

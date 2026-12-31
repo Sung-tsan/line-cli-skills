@@ -7,8 +7,9 @@ Usage
   sync.py --all [same options]
 
 An attachment that is archived without its file (an earlier --no-download, a failure, an older
-version of this skill) is downloaded by a later ordinary sync while LINE still has it (about 14
-days), a limited number per run. "missing_files" in the summary counts what is still missing.
+version of this skill) is downloaded by a later ordinary sync while LINE still has it (files about 7
+days, photos and videos about 14), a limited number per run. "missing_files" in the summary counts
+what is still missing.
 
 History is read in pages of 100 (`line messages --page --json`, newest first). A sync pages back
 until it reaches the newest archived message, so missed messages are filled in; it stops after
@@ -287,6 +288,8 @@ class Syncer:
 
     def _record(self, job: Job, message_id: str, record: dict[str, Any] | None) -> None:
         """Set (None: remove) what state.json says about one attachment, right away."""
+        if not job.chat_dir.is_dir():
+            return  # deleted by the user in the meantime: it must not come back
         path = job.chat_dir / store.STATE_NAME
         job.state = store.read_state(path, job.chat_id)
         if record is None:
@@ -330,6 +333,8 @@ class Syncer:
             outcome = media.failure_record(rec, result, job.now_iso, previous)
         with suppress(OSError):  # then the note above stays; _save() warns
             self._record(job, mid, outcome)
+        if not job.chat_dir.is_dir():
+            return ""  # whatever happened, it says nothing about the other chats
         if result.ok and result.path:
             job.stored[sid] = result.path.name
             job.new_files.append(
@@ -403,10 +408,9 @@ class Syncer:
     ) -> str:
         """Download attachments that earlier syncs left out, for every chat in ``later``.
 
-        The first to expire comes first, whichever chat it is in. One that failed before goes
-        behind all that were never tried, so it cannot block them, and those that LINE has probably
-        dropped already (the day of margin) go last. ``files`` and ``seconds`` bound this call
-        (default: the run's limits); ``pause`` runs between two downloads.
+        The first to expire comes first, whichever chat it is in (see _order). ``files`` and
+        ``seconds`` bound this call (default: the run's limits); ``pause`` runs between two
+        downloads.
 
         Returns "" or the error that ended it, which every other download would run into as well.
         Afterwards the summaries are up to date, and ``later`` has the chats with attachments that
@@ -423,23 +427,19 @@ class Syncer:
                 job.stopped = ""  # over: LINE has answered since
         queue = [] if trouble else [(job, rec) for job in jobs for rec in self._due(job)]
 
-        def order(item: tuple[Job, dict[str, Any]]) -> tuple[int, str, int]:
-            job, rec = item
-            age = job.now_ms - _time(rec)
-            dying = age >= media.LINE_KEEPS_DAYS * 86_400_000 and rec["id"] not in job.served
-            return int(dying), _tried_at(job, rec), _time(rec)
-
         began = _clock()
         used: dict[str, tuple[int, float]] = {}  # chat ID -> attempts, seconds
         touched: set[str] = set()
         attempts = 0
-        for job, rec in sorted(queue, key=order):
+        for job, rec in sorted(queue, key=lambda item: _order(*item)):
             start = _clock()
             if attempts >= files or start - began >= seconds:
                 break
             tried, spent = used.get(job.chat_id, (0, 0.0))
             if tried >= CATCH_UP_LIMIT or spent >= CATCH_UP_SECONDS:
                 continue
+            if not job.chat_dir.is_dir():
+                continue  # deleted by the user in the meantime
             touched.add(job.chat_id)
             job.stored = media.index_files(job.files_dir)
             if store.safe_id(rec["id"]) in job.stored:
@@ -577,8 +577,7 @@ class Syncer:
             ) from exc
 
         # --- messages.jsonl (truth) first; before it, the note that nobody has seen the new ones
-        unreported = state.pop(store.UNREPORTED, None)
-        carried = set(unreported) if isinstance(unreported, list) else set()
+        carried = _ids(state.pop(store.UNREPORTED, None))
         new_ids = {*merged.new_ids, *(r["id"] for r in records if r["id"] in carried)}
         if merged.new_ids:
             store.write_json(
@@ -664,7 +663,7 @@ class Syncer:
             # Downloads can take minutes. If this process is killed meanwhile, the messages are
             # readable, and the next sync still reports them as new.
             self._save(job, finished=False)
-        for rec in sorted(first, key=lambda r: (_tried_at(job, r), _time(r))):
+        for rec in sorted(first, key=lambda r: _order(job, r)):
             job.stored = media.index_files(job.files_dir)
             if store.safe_id(rec["id"]) not in job.stored:
                 self.trouble = self._attempt(job, rec)
@@ -715,9 +714,7 @@ class Syncer:
                 "newest_created_time": _time(newest) if newest else None,
             }
         )
-        state.pop(store.UNREPORTED, None)
-        if job.new_ids and not finished:
-            state[store.UNREPORTED] = sorted(job.new_ids)
+        _set_unreported(job, finished=finished)
         emoji_index, _ = emoji.ensure(root, emoji.keys_in(records), now=job.now, download=False)
         rendered = render_markdown(
             records,
@@ -757,7 +754,7 @@ class Syncer:
         """The summary with the new messages is about to be printed."""
         path = job.chat_dir / store.STATE_NAME
         job.state = store.read_state(path, job.chat_id)
-        if job.state.pop(store.UNREPORTED, None) is not None:
+        if _set_unreported(job, finished=True):
             with suppress(OSError):  # they are then reported once more
                 store.write_json(path, job.state)
 
@@ -838,7 +835,7 @@ class Syncer:
             advice = "sync this chat again to fetch more of them"
         return (
             f"{len(left)} attachment(s) of this chat are not saved yet{since} (see missing_files). "
-            f"LINE keeps them for only about 14 days, then they are lost: {advice}"
+            f"{media.RETENTION}, then they are lost: {advice}"
         )
 
     def _summary(self, job: Job) -> dict[str, Any]:
@@ -885,6 +882,36 @@ def _tried_at(job: Job, record: dict[str, Any]) -> str:
     """For sorting: attachments that were never tried come first."""
     failure = _failure(job, record)
     return "" if store.untried(failure) else str(failure.get("at") or "0")
+
+
+def _order(job: Job, record: dict[str, Any]) -> tuple[bool, str, int]:
+    """For sorting: the first to expire comes first.
+
+    One that failed before goes behind all that were never tried, so it cannot block them. Those
+    that LINE has probably dropped already go last. That LINE has just served the message rules this
+    out for a photo, but not for a file.
+    """
+    kind = media.kind_of(record)
+    expires = media.expires_ms(kind, _time(record))
+    dropped = expires <= job.now_ms and (kind == "file" or record["id"] not in job.served)
+    return dropped, _tried_at(job, record), expires
+
+
+def _ids(value: Any) -> set[str]:
+    return set(value) if isinstance(value, list) else set()
+
+
+def _set_unreported(job: Job, *, finished: bool) -> bool:
+    """Note this job's new messages as unreported, or as reported (``finished``).
+
+    The IDs of another sync that was killed stay: nobody has seen those messages yet. Returns True
+    when job.state has changed.
+    """
+    before = _ids(job.state.pop(store.UNREPORTED, None))
+    after = before - job.new_ids if finished else before | job.new_ids
+    if after:
+        job.state[store.UNREPORTED] = sorted(after)
+    return after != before
 
 
 def _warn(job: Job, warning: str) -> None:

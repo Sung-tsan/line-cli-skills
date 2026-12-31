@@ -446,6 +446,19 @@ def test_all_fetches_the_first_to_expire_first_whatever_the_order_of_the_chats(
         assert store.UNREPORTED not in store.read_state(folder / "state.json", GID)
 
 
+def test_all_puts_an_expiring_file_before_older_photos_of_another_chat(
+    fake_line, archive_root, capsys, monkeypatch
+):
+    monkeypatch.setattr(sync, "CATCH_UP_TOTAL", 2)
+    _seed(archive_root / f"A__{CHAT}", [aged(att(i, 0), 14 - i) for i in (2, 3)])
+    _seed(archive_root / f"B__{OTHER}", [aged(att(9, 0, 14, file_name="a.pdf"), 6.5)])
+    rules = [download_rule(i) for i in (2, 3)] + [download_rule(9, chat=OTHER)]
+    rules += [messages_rule([aged(msg(90 + i, 0), 0)], chat=c) for i, c in enumerate((CHAT, OTHER))]
+    fake_line.scenario(base_rules(chats_listing(CHAT, OTHER), *rules))
+    run_sync(capsys, "--all")
+    assert downloads(fake_line) == ["9", "2"]
+
+
 def test_the_documented_limits():
     limits = (sync.CATCH_UP_LIMIT, sync.CATCH_UP_SECONDS)
     totals = (sync.CATCH_UP_TOTAL, sync.CATCH_UP_TOTAL_SECONDS)

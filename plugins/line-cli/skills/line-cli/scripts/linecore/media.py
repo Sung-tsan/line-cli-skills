@@ -36,6 +36,15 @@ LOST = ONLY_IF_SERVED | {"expired", "aged_out"}  # never saved, and it cannot be
 # LINE serves about the last 14 days of a chat and `line download` finds a message only there.
 # One day of margin: a try too many is answered once, a try too few loses the file.
 LINE_KEEPS_DAYS = 14
+# Generic files (PDF, ZIP, documents) expire sooner, although LINE still serves the message. Seen on
+# one account in January 2027, not promised by LINE: all files up to 3.7 days old could be
+# downloaded and none from 7.2 days on (`attachment_expired`), while photos of 13.8 days and videos
+# of 8.4 days were still there. Audio: no sample, 14 days is assumed.
+FILE_KEEPS_DAYS = 7
+RETENTION = (
+    f"LINE keeps files (PDF, documents) for only about {FILE_KEEPS_DAYS} days, "
+    f"photos and videos for about {LINE_KEEPS_DAYS}"
+)
 CATCH_UP_DAYS = LINE_KEEPS_DAYS + 1
 LOOKUP_DEPTH = 1000  # `line download` looks at no more than this many messages, newest first
 
@@ -67,6 +76,12 @@ def kind_of(record: Mapping[str, Any]) -> str | None:
     if record.get("status") == "attachment" and content_type in TYPE_BY_CONTENT:
         return TYPE_BY_CONTENT[content_type]
     return None
+
+
+def expires_ms(kind: str | None, created_ms: int) -> int:
+    """When LINE probably drops an attachment: good for sorting, no reason to skip an attempt."""
+    days = FILE_KEEPS_DAYS if kind == "file" else LINE_KEEPS_DAYS
+    return created_ms + days * 86_400_000
 
 
 # ---------------------------------------------------------------- names and extensions
@@ -191,7 +206,7 @@ def download_attachment(
     tz: tzinfo | None = None,
 ) -> DownloadResult:
     """Download one attachment into ``files_dir`` as ``<stamp>_<id>.<ext>``; never overwrites."""
-    files_dir.mkdir(parents=True, exist_ok=True)
+    files_dir.mkdir(exist_ok=True)  # an error when the user has deleted the chat's folder
     stem = f"{stamp(record.get('created_time'), tz)}_{safe_id(record['id'])}"
     part = files_dir / f"{stem}.{os.getpid()}.part"  # another sync may be loading the same file
     part.unlink(missing_ok=True)
@@ -252,6 +267,11 @@ def _tries(failure: Mapping[str, Any] | None) -> int:
     return count if isinstance(count, int) and count >= 0 else 1
 
 
+def _undecryptable_tries(failure: Mapping[str, Any] | None) -> int:
+    count = (failure or {}).get("undecryptable_tries")
+    return count if isinstance(count, int) else 0
+
+
 def failure_record(
     record: Mapping[str, Any],
     result: DownloadResult,
@@ -268,6 +288,10 @@ def failure_record(
     }
     if result.limit is not None:
         out["limit"] = result.limit
+    # apart from `tries`: an interrupted download or a timeout is no answer about the decryption
+    answers = _undecryptable_tries(previous) + (result.reason == "undecryptable")
+    if answers:
+        out["undecryptable_tries"] = answers
     return out
 
 
@@ -333,7 +357,7 @@ def should_retry(failure: Mapping[str, Any] | None, max_bytes: int, *, served: b
     if reason == "too_large":
         limit = failure.get("limit")
         return isinstance(limit, int) and max_bytes > limit
-    if reason == "undecryptable" and _tries(failure) < 2:
+    if reason == "undecryptable" and _undecryptable_tries(failure) < 2:
         return True  # the transfer itself may have been damaged: ask once more
     if reason in ONLY_IF_SERVED:
         return served or lookup_timed_out(failure)

@@ -10,12 +10,13 @@ All notable changes to this project are documented here. Format based on
 ### Fixed
 - Attachments that a sync left out were lost without a trace. After `--no-download`, a `--types` filter
   or a sync stopped by a login or storage error, a later sync looked only at the pages it had just read,
-  and LINE serves a message (and its file) for only about 14 days. Now an ordinary sync also downloads
+  and LINE keeps files (PDF, documents) for only about 7 days and photos and videos for about 14
+  (observed, not promised by LINE). Now an ordinary sync also downloads
   attachments that are archived without a file, including those archived by older versions, while they
   are at most 15 days old: after the new messages' own (not limited), the first to expire first,
   whichever chat it is in, at most 20 attempts and 60 seconds per chat and 100 attempts and 300
-  seconds per run. Those that LINE has probably dropped already (day 15) come last. Tested against a
-  fake `line` only.
+  seconds per run. Those that LINE has probably dropped already (files over 7 days old, everything
+  else on day 15) come last, with one attempt. Tested against a fake `line` only.
 - One attachment that cannot be fetched no longer holds up the others: only a login, storage or network
   problem, `busy`, or three unexplained errors or timeouts in a row end the downloads. One that keeps
   failing is tried again after 6, 12, 24 and 48 hours instead of by every sync. A download during which
@@ -28,6 +29,9 @@ All notable changes to this project are documented here. Format based on
   new messages of a sync that was killed. Messages that `watch.py` adds during the downloads are no
   longer missing from `messages.md`, and two overlapping syncs do not save the same file twice (except
   one that both are loading at that moment) or remove each other's temporary file.
+- A chat folder that the user deletes while its attachments, or those of another chat, are being
+  downloaded no longer comes back. A `watch.py` step no longer clears the new messages that a killed
+  `sync.py` had not reported yet.
 - Merging two folders of one chat no longer lets a "not tried" note replace the result of a real
   download attempt.
 
@@ -35,7 +39,8 @@ All notable changes to this project are documented here. Format based on
 - Every attachment without a file has a record in `failed_files` of `state.json`. New reasons:
   `no_download`, `type_excluded`, `stopped`, `queued`, and `aged_out` for one that was never saved and
   is now too old (`was` says why). `undecryptable` (error kind `attachment_undecryptable`) is for one
-  that this login cannot decrypt; it is final after two attempts. `tries` counts failed attempts.
+  that this login cannot decrypt; it is final after two such answers (`undecryptable_tries`); an interrupted
+  download is not one. `tries` counts failed attempts.
   Older versions of the skill can read the records and simply try again. `messages.md` says
   "not downloaded yet (...)" or "not saved in time (...)" instead of "not downloaded".
 - `missing_files` in the sync summary (`count`, `reasons`, `oldest`, `lost`), and a warning when a run
@@ -51,8 +56,8 @@ All notable changes to this project are documented here. Format based on
 - Attachments of older messages in the pages just read count towards the limits above as well.
 - `message_not_found` and `lookup_incomplete` are final for a message outside the pages just read. A
   message marked possibly unsent is not asked for.
-- SKILL.md tells the agent not to use `--no-download` just to save time, and which timeouts a sync
-  needs.
+- SKILL.md tells the agent not to use `--no-download` just to save time, which timeouts a sync needs,
+  and that a busy chat with documents needs a sync at least every few days.
 
 ## [0.4.0+sung.1] - 2026-12-31
 

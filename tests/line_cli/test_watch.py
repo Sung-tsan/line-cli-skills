@@ -10,7 +10,7 @@ import time
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from linecore import store
+from linecore import media, store
 from linecore.config import config_path, load_config_safe
 
 from .helpers import load_script, resp, rule
@@ -1268,7 +1268,8 @@ def test_the_watcher_catches_up_in_small_steps(archive_root, fake_line, no_waiti
     loop.flush()
     assert downloads(fake_line) == ["11", "12", "13"]
     assert no_waiting == [watch.CHAT_PAUSE] * 2  # a `send` can get in between
-    assert any("3 attachment(s) not saved yet (3 queued)" in line for line in loop.said)
+    (warning,) = [line for line in loop.said if "3 attachment(s) not saved yet (3 queued)" in line]
+    assert media.RETENTION in warning
     assert not loop.pending() and not loop.flush_due()  # events and notifications come first
 
     # plain text only re-renders the chat, but the rest is fetched all the same
@@ -1315,6 +1316,76 @@ def test_a_folder_deleted_before_the_next_step_is_not_recreated(archive_root, fa
     assert loop.flush_due()
     loop.flush()
     assert downloads(fake_line) == before and not folder.exists() and not loop.flush_due()
+
+
+@pytest.mark.parametrize("moment", ["before", "during", "after"])
+@pytest.mark.parametrize("own", [False, True])  # the backlog, or a new message's own attachment
+def test_a_folder_deleted_during_a_download_does_not_come_back(
+    archive_root, fake_line, monkeypatch, moment, own
+):
+    loop, folder, fresh = catch_up_loop(archive_root, fake_line)
+    if own:
+        loop.handle_event(event(fresh))
+    else:
+        loop.flush()
+        loop.test_clock.sleep(watch.CATCH_UP_EVERY)
+    real, asked = media.download_attachment, []
+
+    def download(chat_id, record, *args, **kwargs):
+        asked.append(record["id"])
+        if moment == "before":
+            shutil.rmtree(folder)
+        result = real(chat_id, record, *args, **kwargs)
+        if moment == "during":
+            shutil.rmtree(folder)
+            result = media.DownloadResult(False, reason="error", kind="missing_output")
+        elif moment == "after":
+            shutil.rmtree(folder)
+        return result
+
+    monkeypatch.setattr(media, "download_attachment", download)
+    loop.flush()
+    assert asked == ["80" if own else "14"] and not folder.exists()
+    assert not any("trying again" in line for line in loop.said)  # no error of the other chats
+    loop.handle_event(event(aged(msg(91, 0, "after the deletion"), 0)))
+    for _ in range(3):
+        loop.test_clock.sleep(watch.CATCH_UP_EVERY)
+        loop.flush()
+    assert len(asked) == 1 and list(archive_root.glob(f"*{CHAT}*")) == []
+    assert not loop.flush_due()
+
+
+def test_a_folder_deleted_during_the_downloads_of_another_chat_does_not_come_back(archive_root):
+    folders = [archive_root / f"{name}__{chat}" for name, chat in (("A", CHAT), ("B", OTHER))]
+    for folder in folders:
+        folder.mkdir(parents=True)
+    syncer = FakeSyncer()
+    loop = make_loop(archive_root, syncer=syncer, archive_all=False, initial_sync=True, settle=0.0)
+    real = syncer.sync_chat
+
+    def sync_chat(chat_id):  # takes minutes; the user deletes the other folder meanwhile
+        shutil.rmtree(folders[1] if chat_id == CHAT else folders[0])
+        return real(chat_id)
+
+    syncer.sync_chat = sync_chat
+    loop.flush()
+    assert len(syncer.calls) == 1 and not loop.pending()
+
+
+@pytest.mark.parametrize("paused", [False, True])  # a step with and without a download
+def test_a_step_keeps_the_unreported_messages_of_a_killed_sync(archive_root, fake_line, paused):
+    loop, folder, _ = catch_up_loop(archive_root, fake_line, count=4)
+    loop.flush()
+    path = folder / "state.json"
+    state = store.read_state(path, CHAT)
+    state[store.UNREPORTED] = ["500", "90"]  # 90 was in the watcher's own sync
+    if paused:
+        state["failed_files"]["14"] = {"reason": "error", "tries": 2, "at": aged_iso(1)}
+    store.write_json(path, state)
+    loop.test_clock.sleep(watch.CATCH_UP_EVERY)
+    loop.flush()
+    assert len(downloads(fake_line)) == (4 if paused else 5)
+    assert store.read_state(path, CHAT)[store.UNREPORTED] == ["500"]
 
 
 def test_an_outage_delays_the_next_step(archive_root, fake_line):

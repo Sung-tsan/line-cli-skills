@@ -109,8 +109,10 @@ How it works:
    is tried again by a later step, after the same pauses as in archive.md. A log line says how many
    were fetched, and one per synced chat how many are not saved yet. Events that arrive during a
    step, VIP notifications included, are handled after it. A missing file never causes a sync by
-   itself. With `--no-download` nothing is fetched: those attachments are lost after about 14 days
-   unless a sync with downloads runs before.
+   itself. With `--no-download` nothing is fetched: those attachments are lost (files after
+   about 7 days, photos and videos after about 14) unless a sync with downloads runs before. A chat
+   folder that the user deletes during a download is not created again (unless it is on the
+   allowlist).
 3. At start it syncs the archived chats too (`--no-initial-sync` skips that), which catches up
    whatever arrived while nothing was watching. `line watch` itself resumes from its saved
    checkpoint, so events that happened while `watch.py` was off are normally replayed as well; the
@@ -247,7 +249,7 @@ schtasks /Create /TN "LINE sync" /SC MINUTE /MO 15 /RL LIMITED /TR "\"C:\path\to
 
 Remove it with `schtasks /Delete /TN "LINE sync" /F`. This does not stop a `line watch` and does
 not conflict with it (`sync` only reads). It produces no output anywhere: add `--no-download` only
-if attachments are not wanted (LINE keeps them for only about 14 days). A permanent `watch.py` is better for busy chats and for VIP
+if attachments are not wanted (LINE keeps files for only about 7 days, photos and videos for about 14). A permanent `watch.py` is better for busy chats and for VIP
 notifications; do not run both on the same chat at the same moment.
 
 ## Gaps and how to avoid them

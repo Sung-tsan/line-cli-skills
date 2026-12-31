@@ -564,6 +564,12 @@ class WatchLoop:
             self._folders_at = now
         return chat_id in self._folders
 
+    def _still_archived(self, chat_id: str) -> bool:
+        """Like archives(), but sees a folder that the user has deleted this very moment."""
+        if self.archive_all or chat_id in self.archive_chats:
+            return True
+        return store.find_chat_dir(self.config.archive_root, chat_id) is not None
+
     def archived_targets(self) -> list[str]:
         """Chats a resync / initial sync touches: archive folders plus the allowlist."""
         found = archived_chat_ids(self.config.archive_root)
@@ -769,7 +775,7 @@ class WatchLoop:
             parts = ", ".join(f"{count} {reason}" for reason, count in sorted(reasons.items()))
             self.emit(
                 f"warning: chat {chat_id[:7]}…: {sum(reasons.values())} attachment(s) not saved "
-                f"yet ({parts}); LINE keeps them for only about 14 days"
+                f"yet ({parts}); {media.RETENTION}"
             )
 
     def flush(self, *, catch_up: bool = True) -> None:
@@ -813,6 +819,10 @@ class WatchLoop:
         for index, chat_id in enumerate(chats):
             if index:
                 _sleep(CHAT_PAUSE)  # leave the session free for a `send` from elsewhere
+            if not self._still_archived(chat_id):  # deleted during the downloads of another chat
+                self.dirty.pop(chat_id, None)
+                self._arrived.pop(chat_id, None)
+                continue
             try:
                 summary = syncer.sync_chat(chat_id)
             except SyncError as exc:
