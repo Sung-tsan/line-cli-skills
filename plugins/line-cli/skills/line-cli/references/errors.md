@@ -136,6 +136,7 @@ From `lineq.py run -- send` itself (nothing was sent in any of these cases):
 | `confirmation_required` | 3 | The normal result of the dry run. Show the user `preview.display` and `warnings`; after an explicit yes run the same command with `run --yes --plan PLAN`. |
 | `plan_mismatch` | 3 | The chat, content or an option differs from the dry run (often a final newline). New dry run, new preview, new yes. |
 | `plan_used` | 3 | This plan already had its one attempt, which may have been delivered. Follow "Lost response"; another send needs a new dry run and a new yes. |
+| `plan_expired` | 3 | The dry run is more than 24 hours old (or lies in the future because the clock was changed). Nothing was sent and the plan was not used. Run the dry run again and show the user the new preview. |
 | `plan_not_recorded` | 1 | The used-plan marker could not be written (disk full, folder not writable), so the send was refused. Fix that, then start with a new dry run. |
 | `attachment_staging_failed`, `attachment_blocked` | 1, 2 | See "Input and options" above. |
 | `chat_name_unavailable` | 1 | The name lookup failed for the moment (`cause`: `busy`, `network` or `timeout`) and the archive has no name for the chat, so no plan was issued. Run the dry run again shortly. The generic `LINE request failed; check your connection ...` counts only when `--error-format=json` blames the connection or explains nothing; a lookup LINE refuses, and a legacy room in which LINE names no member, gives a plan with `NAME NOT VERIFIED` instead (safety.md). |

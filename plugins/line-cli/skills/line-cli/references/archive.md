@@ -165,7 +165,7 @@ in `_id_migration/`. The output lists each orphan once:
 | `ready` | Will be applied with this `plan`. `evidence` is `proven`, or `name_only` with `--accept-name-only` |
 | `name_only` | Name and type match, but no shared message was possible. `reason`: `no_history_served`, `served_history_starts_after_archive`, `archive_has_no_dated_message` or `shares_messages_with_a_name_only_archive`. Not applied without the flag |
 | `needs_user` | `ambiguous`, `inexact`, `incomplete` (try again later), `no_name`, `type_mismatch`, `duplicate_source`, `duplicate_target`, `target_taken`, `contradiction`, `doubtful_match`, `not_reached` (raise `--max-pages`), `unproven_map`, `unreadable_lines` |
-| `not_found` | A complete lookup found no such chat, or the folder was saved under the account ID that is signed in now, so its chat ID never changed and a same-named chat is another one. Probably left; the folder stays readable as it is |
+| `not_found` | A complete lookup found no such chat, or no ID changed since the folder was saved: its stored account ID is the one signed in now, it has no `former_self_mids`, and its chat ID has the format of the chat found. A same-named chat is then another one. Probably left; the folder stays readable as it is |
 | `skipped` | Left out with `--skip` |
 | `failed` | LINE or the folder could not be read (`lookup_error`, `read_failed`, `unreadable`) |
 
@@ -179,6 +179,11 @@ in `_id_migration/`. The output lists each orphan once:
 - `doubtful_match`, not covered by `--accept-name-only`: LINE serves messages from more than 10
   minutes before the last sync that this archive lacks, though that sync should have saved them.
   Closer to the sync it is only a warning, because this computer's clock may differ from LINE's.
+- A folder that was synced once more under its **old** chat ID after the new login (the first sync of
+  `watch.py` does that) already carries the new account ID. It is judged like any other, with a warning
+  that this can no longer be told apart from a chat the user left: ask the user about it. That sync
+  could not save the chat's new messages, so `doubtful_match` ignores its time and `unknown_history`
+  starts at the newest archived message, when the two chat IDs differ in format.
 - A new channel may serve only the last days of a chat, or nothing for a quiet one, so `name_only` is
   common. A same-named different chat cannot be excluded then: the user has to recognise the pair. `--skip OLD_ID` (dry run only, repeatable) leaves out the pairs the
   user did not recognise, so that `--accept-name-only` covers only the others.

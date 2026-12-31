@@ -591,6 +591,35 @@ def test_dry_run_spells_out_hidden_characters(fake_line, tmp_path, capsys):
     assert len(out["warnings"]) == 2  # the text and the path
 
 
+def test_dry_run_is_honest_about_a_possible_new_emoji(fake_line, tmp_path, capsys, monkeypatch):
+    unicodedata = broadcast.sendplan.unicodedata
+    known = unicodedata.category
+    monkeypatch.setattr(
+        unicodedata, "category", lambda c: "Cn" if c == "\U0001fae9" else known(c)
+    )
+    fake_line.scenario([contact(ALICE, "Alice")])
+    args = ["--recipients", by_id(tmp_path, ALICE), "--text"]
+    (warning,) = run(capsys, *args, "hi \U0001fae9")[1]["warnings"]
+    assert "may be an emoji newer" in warning and "hidden" not in warning
+    warnings = run(capsys, *args, "hi \U0001fae9\u202e")[1]["warnings"]
+    assert len(warnings) == 2 and any("hidden characters" in w for w in warnings)
+    attachment = tmp_path / "me \U0001fae9.pdf"
+    attachment.write_bytes(b"%PDF")
+    (warning,) = run(capsys, *args, "hi", "--file", str(attachment))[1]["warnings"]
+    assert "path" in warning and "may be an emoji newer" in warning and "hidden" not in warning
+
+
+def test_display_shows_the_type_of_every_recipient(fake_line, tmp_path, capsys):
+    room = "R" + "9" * 43
+    fake_line.scenario([contact(ALICE, "Alice")])
+    _, out = run(capsys, "--recipients", by_id(tmp_path, ALICE, GROUP, room), "--text", "hi")
+    lines = out["display"].splitlines()[1:4]
+    for line, kind, chat_id in zip(
+        lines, ("direct", "group", "room"), (ALICE, GROUP, room), strict=True
+    ):
+        assert f". [{kind}] " in line and line.endswith(chat_id)  # before the name: not forgeable
+
+
 def test_dry_run_names_recipients_given_as_ids(fake_line, tmp_path, capsys):
     fake_line.scenario(
         [

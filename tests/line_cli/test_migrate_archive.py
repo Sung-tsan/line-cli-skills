@@ -911,6 +911,49 @@ def test_a_chat_left_on_the_current_login_is_never_rebound_by_name(fake_line, ro
     assert run(capsys)[1]["ready"][0]["evidence"] == "proven"
 
 
+@pytest.mark.parametrize("former", [[OLD_ME], None])  # None: no account ID was stored before
+def test_a_folder_synced_under_its_old_id_after_the_login_is_not_a_left_chat(
+    fake_line, root, capsys, former
+):
+    """That sync stored the live account ID and a new last_sync_at, but the chat ID is old."""
+    state = {"former_self_mids": former} if former else {}
+    make_folder(root, records=HISTORY, self_mid=NEW_ME, last_sync_at=synced_at(9000), **state)
+    fake_line.scenario(line_rules(window=served(*LATER)))  # LATER: before that useless sync
+    code, out = run(capsys)
+    (row,) = out["name_only"]
+    assert code == 3 and out["not_found"] == [] and "message" not in row
+    assert any("already synced after the login change" in w for w in row["warnings"])
+    # that sync could not see the chat's new messages, so the hole starts at the archive's end
+    assert row["unknown_history"] == {"from": synced_at(2), "to": synced_at(6000)}
+
+    code, out = run(capsys, "--accept-name-only")
+    assert code == 0 and any("already synced" in w for w in out["ready"][0]["warnings"])
+    code, out = apply(capsys, out["plan"], "--accept-name-only")
+    assert code == 0 and out["migrated"] is True
+    state = state_of(root / f"Family__{NEW}")
+    assert state["chat_id"] == NEW and state["self_mid"] == NEW_ME
+
+
+def test_a_former_account_id_leaves_it_to_the_user_whether_a_chat_was_left(
+    fake_line, root, capsys
+):
+    """The IDs look alike, but an account ID did change: no proof either way."""
+    make_folder(
+        root, chat_id="C" + "Z" * 43, records=HISTORY, self_mid=NEW_ME, former_self_mids=[OLD_ME]
+    )
+    fake_line.scenario(line_rules(window=served(*LATER)))
+    (row,) = run(capsys)[1]["name_only"]
+    assert any("already synced after the login change" in w for w in row["warnings"])
+    assert run(capsys, "--accept-name-only")[1]["ready"][0]["evidence"] == "name_only"
+
+
+def test_id_formats_are_compared_not_hard_coded():
+    old, new = "C" + "aB3_-" * 8 + "xyz", "c" + "0123456789abcdef" * 2
+    assert migrate.same_id_format(old, NEW) and migrate.same_id_format(new, OLD)
+    assert not migrate.same_id_format(old, new) and not migrate.same_id_format(new, old)
+    assert migrate.same_id_format("X-9" * 9, "X-8" * 9)  # a format nobody has seen yet
+
+
 def test_a_rolled_back_rename_is_not_mistaken_for_a_left_chat(
     fake_line, root, capsys, monkeypatch
 ):

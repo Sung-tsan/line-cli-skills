@@ -145,6 +145,28 @@ def test_json_errors_are_classified_by_code_and_outcome(args, mutation, kind):
         assert "without asking" in error.hint
 
 
+@pytest.mark.parametrize(
+    ("command", "message", "hint"),
+    [
+        ("send", "Invalid command arguments; see command help.", "`line help send`"),
+        ("", "Invalid command arguments; see command help.", "`line help COMMAND`"),
+        ("download", "--max-size needs --output PATH", "`line help download`"),
+    ],
+)
+def test_json_usage_errors_point_to_the_command_that_failed(command, message, hint):
+    text = document("invalid_arguments", message)
+    error = runner.classify_error(1, text, mutation=command == "send", command=command)
+    assert error.kind == "usage" and hint in error.hint
+    assert command == "download" or "download" not in error.hint
+
+
+def test_json_encryption_errors_get_the_hint_of_their_own_message():
+    message = "this send requires E2EE, but LINE reports that this chat has none"
+    text = document("encryption_required", message, "not_attempted")
+    error = runner.classify_error(1, text, mutation=True, command="send")
+    assert error.kind == "encryption_required" and "explicit yes" in error.hint
+
+
 # ---------------------------------------------------------------- resolve
 
 

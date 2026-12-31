@@ -511,7 +511,7 @@ class WatchLoop:
         self.notifier = notifier
         self.self_mid = self_mid  # None: unknown so far, asked again by _learn_self_mid()
         self._ask_self_at = float("-inf")
-        self._unlabelled: set[str] = set()  # chats rendered while self_mid was unknown
+        self._unlabelled: set[str] = set()  # chats rendered or synced without an own ID
         self.settle, self.max_hold = settle, max_hold
         self.clock, self.wall_ms, self.emit = clock, wall_ms, emit
         self.stats = Stats()
@@ -696,11 +696,13 @@ class WatchLoop:
 
     def _learn_self_mid(self) -> None:
         """Ask again who is logged in, at most every NAME_RETRY seconds. Once known, chats that
-        were rendered without the answer are rendered again, so own messages read "Me"."""
+        were rendered or synced without the answer are rendered again, so own messages read
+        "Me"."""
         self._ask_self_at = self.clock() + NAME_RETRY
         self.self_mid = self.make_syncer().self_mid()
         if self.self_mid:
-            self.render_only |= self._unlabelled
+            # not a chat whose folder the user deleted since: rendering it would sync it back
+            self.render_only |= {c for c in self._unlabelled if self.archives(c)}
             self._unlabelled.clear()
 
     def flush_due(self) -> bool:
@@ -762,6 +764,11 @@ class WatchLoop:
             self.dirty.pop(chat_id, None)
             self.archiver.forget(chat_id)
             self.stats.chats_synced += 1
+            if syncer.self_error:  # this sync did not know the own ID either
+                if self.self_mid is None:
+                    self._unlabelled.add(chat_id)
+                else:
+                    self._mark_render(chat_id)
             if summary.get("gap"):
                 self.stats.gaps.append({"chat_id": chat_id, **summary["gap"]})
                 self.emit(

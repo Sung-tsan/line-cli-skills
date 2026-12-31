@@ -94,11 +94,16 @@ end-to-end-encryption setting. Then it makes one attempt.
   cannot be written (`plan_not_recorded`), nothing is sent. A failed or timed-out attempt uses the
   plan up as well. Every dry run gives a new plan, so the same text can be sent twice with two
   approvals.
-- **An unused plan does not expire.** A plan the user declined, or whose text was changed later, would
-  still send if it were run. Never run it: only the preview the user said yes to last counts.
-- **Markers are never deleted by the skill**, because without its marker a plan would work again.
+- **An unused plan expires after 24 hours**, counted from the dry run. Then nothing is sent
+  (`plan_expired`): run the dry run again and show the new preview. The time is part of the plan, so it
+  cannot be edited; a plan that seems to come from the future (more than 5 minutes: the clock was set
+  back) is refused the same way. Within the 24 hours a plan the user declined, or whose text was
+  changed later, would still send if it were run. Never run it: only the preview the user said yes to
+  last counts.
+- **Markers are never deleted by the skill**, because without its marker a plan would work again
+  until it expires.
   Each is a tiny file named after the plan that holds only a time: no chat, no text. The user may
-  delete old ones by hand; keep at least the last month.
+  delete old ones by hand; keep at least the last week.
 - **Unknown names.** If the chat's name cannot be read because `line` is busy, the network failed or
   it timed out, the last name from the local archive is shown, labelled `from local archive`; without
   one no plan is issued (`chat_name_unavailable`). When LINE has no name, or refuses the lookup
@@ -110,7 +115,11 @@ end-to-end-encryption setting. Then it makes one attempt.
   always fails: that chat still gets a plan with the notice.
 - **What the preview marks.** Invisible and direction-changing characters, blank letters such as
   U+3164, private-use and unassigned characters, and joiners and variation selectors outside an emoji
-  or letter that uses them appear as `<U+...>`. `broadcast.py` marks them the same way in its `display`. Each line of the message starts with
+  or letter that uses them appear as `<U+...>`. `broadcast.py` marks them the same way in its `display`.
+  A character that this Python's Unicode data does not know cannot be verified, so it is always marked.
+  In the blocks where new emoji are added (for example U+1FAE9 on Python 3.12) the preview lists it
+  under `Unknown:` instead of `Hidden:` and says that it may be an emoji newer than that data: tell
+  the user it is probably just a new emoji. What is sent is unchanged. Names and paths show the code too. Each line of the message starts with
   `| `, so a message cannot imitate the end of the preview or a second `To:` line.
 - **`--image`**: the SHA-256 covers the source file. LINE receives a re-encoded JPEG.
 
@@ -120,7 +129,7 @@ approval, and blind repeats. It is not a security boundary:
 - An agent with a shell can compute a plan, run both steps without asking, delete a marker, or call
   `line send` directly. Never do any of these.
 - It cannot tell whether the user saw the preview. Showing it unchanged is your job.
-- It covers `send` only (`broadcast.py` has its own plan, which is not single-use). `react`,
+- It covers `send` only (`broadcast.py` has its own plan, which is not single-use and does not expire). `react`,
   `unsend`, `read`, `invites accept|reject`, `contacts block|unblock`, `logout` and `update` still
   need only `--yes`.
 - A chat that is renamed between the dry run and the send is not noticed; the ID is what counts.

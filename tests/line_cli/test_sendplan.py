@@ -231,6 +231,66 @@ def test_what_line_does_not_receive_is_not_part_of_the_plan(line, go):
     assert code == 0 and len(sends(line)) == 1
 
 
+# ---------------------------------------------------------------- the plan's lifetime
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    """The wall clock sendplan sees; tests move it by hand."""
+    now = [1_800_000_000.9]
+    monkeypatch.setattr(sendplan, "_now", lambda: now[0])
+    return now
+
+
+def test_an_unused_plan_expires_after_24_hours(line, go, clock):
+    assert sendplan.PLAN_LIFETIME == 24 * 3600
+    first = go(TEXT, stdin="hi")[1]
+    assert "24 hours" in first["error"]["message"]
+    second = go(TEXT, stdin="hi")[1]
+    clock[0] += sendplan.PLAN_LIFETIME - 1
+    assert go(TEXT, "--yes", "--plan", first["plan"], stdin="hi")[0] == 0
+    before, used = len(line.calls()), markers()
+    clock[0] += 2
+    code, out = go(TEXT, "--yes", "--plan", second["plan"], stdin="hi")
+    assert code == 3 and out["error"]["kind"] == "plan_expired" and out["sent"] is False
+    assert "nothing was sent" in out["error"]["message"] and out["given_plan"] == second["plan"]
+    assert len(line.calls()) == before and markers() == used
+    # a new dry run is all it takes
+    fresh = go(TEXT, stdin="hi")[1]["plan"]
+    assert go(TEXT, "--yes", "--plan", fresh, stdin="hi")[0] == 0
+
+
+def test_the_issue_time_is_bound_by_the_plan(line, go, clock):
+    nonce, issued, digest = go(TEXT, stdin="hi")[1]["plan"].split("-")
+    clock[0] += 2 * sendplan.PLAN_LIFETIME
+    assert int(issued, 16) == 1_800_000_000
+    for plan in (f"{nonce}-{int(clock[0]):08x}-{digest}", f"{nonce}-{digest}"):
+        code, out = go(TEXT, "--yes", "--plan", plan, stdin="hi")
+        assert code == 3 and out["error"]["kind"] == "plan_mismatch"
+    assert sends(line) == [] and markers() == []
+
+
+def test_a_plan_from_the_future_is_refused(line, go, clock):
+    """The clock was set back: nobody can tell how old the plan is."""
+    plan = go(TEXT, stdin="hi")[1]["plan"]
+    clock[0] -= sendplan.CLOCK_TOLERANCE + 5
+    code, out = go(TEXT, "--yes", "--plan", plan, stdin="hi")
+    assert code == 3 and out["error"]["kind"] == "plan_expired"
+    assert "clock" in out["error"]["message"]
+    assert sends(line) == [] and markers() == []
+    clock[0] += 10  # a small correction is normal
+    assert go(TEXT, "--yes", "--plan", plan, stdin="hi")[0] == 0
+
+
+def test_an_old_used_plan_is_still_reported_as_used(line, go, clock):
+    """Its attempt may have been delivered, which matters more than its age."""
+    plan = go(TEXT, stdin="hi")[1]["plan"]
+    go(TEXT, "--yes", "--plan", plan, stdin="hi")
+    clock[0] += 2 * sendplan.PLAN_LIFETIME
+    code, out = go(TEXT, "--yes", "--plan", plan, stdin="hi")
+    assert code == 3 and out["error"]["kind"] == "plan_used" and len(sends(line)) == 1
+
+
 # ---------------------------------------------------------------- the marker
 
 
@@ -561,6 +621,34 @@ def test_invisible_marks_and_unassigned_characters_are_spelled_out(line, go, tex
     assert sum(h["count"] for h in preview["text"]["hidden_characters"]) == count
     assert f"\n| {shown or text}\n" in preview["display"]
     assert ("Hidden:" in preview["display"]) is bool(count)
+
+
+@pytest.fixture
+def new_emoji(monkeypatch):
+    """A code point that this Python's Unicode data does not know yet, on every Python."""
+    known = sendplan.unicodedata.category
+    char = "\U0001fae9"
+    monkeypatch.setattr(
+        sendplan.unicodedata, "category", lambda c: "Cn" if c == char else known(c)
+    )
+    return char
+
+
+def test_an_emoji_newer_than_python_is_marked_but_not_called_hidden(line, go, new_emoji):
+    preview = go(TEXT, stdin=f"hi {new_emoji}")[1]["preview"]
+    (found,) = preview["text"]["hidden_characters"]
+    assert (found["code"], found["count"]) == ("U+1FAE9", 1)
+    assert "may be an emoji newer" in found["note"]
+    assert "| hi <U+1FAE9>\n" in preview["display"] and "Hidden:" not in preview["display"]
+    assert "may be an emoji newer than this Python's Unicode data" in preview["display"]
+
+
+def test_a_new_emoji_does_not_soften_the_warning_about_other_characters(line, go, new_emoji):
+    preview = go(TEXT, stdin=f"{new_emoji}\u202e\u0378")[1]["preview"]
+    (hidden,) = [x for x in preview["display"].splitlines() if x.startswith("Hidden:")]
+    assert "U+202E x1, U+0378 x1" in hidden and "1FAE9" not in hidden
+    notes = {h["code"]: h.get("note") for h in preview["text"]["hidden_characters"]}
+    assert notes["U+202E"] is None and notes["U+0378"] is None and notes["U+1FAE9"]
 
 
 def test_the_text_cannot_fake_the_end_of_the_message(line, go):

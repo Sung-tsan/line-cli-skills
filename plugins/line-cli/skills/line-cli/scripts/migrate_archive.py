@@ -17,11 +17,12 @@ evidence:
 
 name_only folders are listed separately and are applied only with --accept-name-only on BOTH runs
 (it is part of the plan); --skip leaves out a folder whose chat the user did not recognise. A folder
-saved under the account ID that is signed in now is never name_only: its IDs did not change, so that
-chat was left. Served messages that an earlier sync should have saved make a match doubtful, which
-no flag overrides. A contradiction is never applied: a served message whose ID is archived
-with another created_time or another readable text, or served history that reaches back into the
-archived period without one shared message. --map replaces the name lookup only; it needs `proven`.
+only ever saved under the account ID that is signed in now, with a chat ID in today's format, is
+never name_only: its IDs did not change, so that chat was left. Served messages that an earlier sync
+should have saved make a match doubtful, which no flag overrides. A contradiction is never applied:
+a served message whose ID is archived with another created_time or another readable text, or served
+history that reaches back into the archived period without one shared message. --map replaces the
+name lookup only; it needs `proven`.
 
 The dry run changes no chat folder; it writes the plan to <archive_root>/_id_migration/. Apply
 checks the evidence again, backs up, then renames the folder, or merges it into the folder a sync
@@ -312,7 +313,26 @@ def contradicts(archived: dict[str, Any], other: dict[str, Any]) -> bool:
     return all(prints) and prints[0] != prints[1]
 
 
-def probe(row: dict[str, Any], root: Path, config: Config, max_pages: int) -> dict[str, Any]:
+def same_id_format(first: str, second: str) -> bool:
+    """Whether two chat IDs look alike: length, case of the type letter, hex digits or not.
+
+    A login channel gives all chats IDs of one format, so a folder ID of another format than LINE
+    serves now is an old one. The same format proves nothing."""
+
+    def shape(chat_id: str) -> tuple[int, bool, bool]:
+        return len(chat_id), chat_id[:1].isupper(), bool(re.fullmatch("[0-9a-f]+", chat_id[1:]))
+
+    return shape(first) == shape(second)
+
+
+def saved_as(state: dict[str, Any], chat_id: str) -> str | None:
+    """The account ID the folder was last saved under, if state.json is about this chat."""
+    return state.get("self_mid") if state.get("chat_id") == chat_id else None
+
+
+def probe(
+    row: dict[str, Any], root: Path, config: Config, max_pages: int, self_mid: str
+) -> dict[str, Any]:
     """Compare the archive with what LINE serves for the candidate chat. Changes nothing.
 
     Returns ``{verdict, reason, probe, unknown_history, gaps, needs_backfill, warnings}``.
@@ -385,7 +405,14 @@ def probe(row: dict[str, Any], root: Path, config: Config, max_pages: int) -> di
             out["reason"] = "served_history_starts_after_archive"
         else:
             out["reason"] = "no_history_served"
-        if _note_unknown_history(out, load_state(folder), times, others, served_times):
+        state = load_state(folder)
+        if saved_as(state, row["old_id"]) == self_mid and not same_id_format(
+            row["old_id"], row["new_id"]
+        ):
+            # The last sync ran after the login change, but under the old chat ID: it could not
+            # save the chat's messages, so its time says nothing about what is missing.
+            state = {}
+        if _note_unknown_history(out, state, times, others, served_times):
             out.update(verdict="doubtful_match", reason="served_messages_an_earlier_sync_lacks")
             return out
 
@@ -514,7 +541,8 @@ def _orphan_row(folder: Path, old_id: str) -> dict[str, Any]:
     row.update(
         name=name if from_state else store.folder_label(folder, old_id),
         name_from="state" if from_state else "folder",
-        saved_as=state.get("self_mid") if state.get("chat_id") == old_id else None,
+        saved_as=saved_as(state, old_id),
+        former_self_mids=store.former_self_mids(state),
         archived_messages=len(records),
         newest_message_id=times[-1][1] if times else None,
         messages_sha256=digest,
@@ -572,6 +600,13 @@ def _choose_action(row: dict[str, Any], root: Path) -> None:
         row.update(status="unreadable_lines", message="; ".join(broken))
 
 
+SYNCED_SINCE = (
+    "this folder was already synced after the login change, so the stored account ID cannot tell "
+    "whether its chat ID changed or the user left the chat: check with the user that both are the "
+    "same chat"
+)
+
+
 def _judge(
     row: dict[str, Any], facts: dict[str, Any], accept_name_only: bool, self_mid: str
 ) -> None:
@@ -582,9 +617,14 @@ def _judge(
             row[key] = facts[key]
     if verdict in ("proven", "name_only"):
         row["evidence"] = verdict
+    saved_live = verdict in ("name_only", "doubtful_match") and row["saved_as"] == self_mid
+    # Only then did no ID change: not the account's, and not the format of the chat's.
+    left = not row["former_self_mids"] and same_id_format(row["old_id"], row["new_id"])
+    if saved_live and not left:
+        row["warnings"] = [*row.get("warnings", []), SYNCED_SINCE]
     if verdict == "proven":
         row["status"] = "ready"
-    elif verdict == "name_only" and row["saved_as"] == self_mid:
+    elif verdict == "name_only" and saved_live and left:
         row.update(
             status="not_found",
             message="This archive was already saved under the account ID that is signed in now, so "
@@ -711,7 +751,7 @@ def dry_run(args: argparse.Namespace, config: Config) -> tuple[dict[str, Any], i
         _choose_action(row, root)
         if row["status"] is None:
             try:
-                facts = probe(row, root, config, args.max_pages)
+                facts = probe(row, root, config, args.max_pages, self_mid)
             except OSError as exc:
                 row.update(status="unreadable", message=str(exc))
                 continue
@@ -876,7 +916,9 @@ def changed_since_plan(root: Path, row: dict[str, Any]) -> str | None:
     return None
 
 
-def check_evidence(row: dict[str, Any], root: Path, config: Config, pages: int) -> dict[str, Any]:
+def check_evidence(
+    row: dict[str, Any], root: Path, config: Config, pages: int, self_mid: str
+) -> dict[str, Any]:
     """Prove the row again right before it is changed. MigrationError when it no longer holds."""
     if row["evidence"] == "name_only":  # the name is all there is, so look it up again too
         again = {**row, "new_id": None, "status": None, "name_from": "state"}
@@ -885,7 +927,7 @@ def check_evidence(row: dict[str, Any], root: Path, config: Config, pages: int) 
             state = again["status"] or "another chat"
             status = "failed" if state in FAILED else "unproven"
             raise MigrationError(f"the chat name could not be confirmed again ({state})", status)
-    facts = probe(row, root, config, pages)
+    facts = probe(row, root, config, pages, self_mid)
     allowed = {"proven", row["evidence"]}
     if facts["verdict"] not in allowed:
         status = "failed" if facts["verdict"] in FAILED else "unproven"
@@ -1277,7 +1319,7 @@ def apply_plan(args: argparse.Namespace, config: Config) -> tuple[dict[str, Any]
             _sleep(args.delay)
         runner.log(f"migrating folder {index + 1} of {len(fresh)}")
         try:
-            facts = check_evidence(row, root, config, pages)
+            facts = check_evidence(row, root, config, pages, run.self_mid)
             require_no_watcher(config)  # reading took a while
             outcome[row["old_id"]] = migrate_row(run, row, facts)
         except Stop as exc:

@@ -206,7 +206,7 @@ def describe(message: Message, resolved: list[dict[str, Any]]) -> dict[str, Any]
     out = [f"To:         {len(resolved)} recipient(s), in this order"]
     for number, row in enumerate(resolved, 1):
         name = sendplan.render_name(row["name"], row["name_status"], row["name_source"])
-        out.append(f"{number:>4}. {name} {row['id']}")
+        out.append(f"{number:>4}. [{row['type']}] {name} {row['id']}")
     if message.allow_non_e2ee:
         out.append(
             "Encryption: NOT required - LINE can read this message in every chat without "
@@ -216,13 +216,21 @@ def describe(message: Message, resolved: list[dict[str, Any]]) -> dict[str, Any]
     if message.text is not None:
         facts = sendplan.text_facts(message.text)
         hidden = facts["hidden_characters"]
-        if hidden:
+        listed, unknown = sendplan.split_hidden(facts)
+        if listed:
             warnings.append("the text contains hidden characters, shown as <U+...>")
+        if unknown:
+            warnings.append(f"{unknown} in the text {sendplan.MAYBE_EMOJI}; shown as <U+...>")
         out += sendplan.render_text(facts)
     if message.attachment:
         path = str(message.attachment.path)
-        if sendplan.visible(path, one_line=True) != path:
+        known = "".join(c for c in path if not sendplan.maybe_new_emoji(c))
+        if sendplan.visible(known, one_line=True) != known:
             warnings.append("the file's path contains hidden characters, shown as <U+...>")
+        if known != path:
+            warnings.append(
+                f"a character in the file's path {sendplan.MAYBE_EMOJI}; shown as <U+...>"
+            )
         out += sendplan.render_attachment(
             path, "file", message.attachment.size, message.attachment.sha256
         )

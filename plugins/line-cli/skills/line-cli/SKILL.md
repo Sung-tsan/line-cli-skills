@@ -216,8 +216,8 @@ for real. Never use `line read` just to "clear" unread counts; list unread chats
      name, type and ID, the exact text with hidden characters spelled out, the quoted reply target,
      who is mentioned, and a file's real path, size and SHA-256. `NAME NOT VERIFIED` means LINE did
      not confirm who this is ("from local archive" is the last name your archive saw): point it out.
-     Wait for an explicit yes to exactly this preview. A plan the user declined stays valid: never
-     run it, and after any change use only the plan of the newest preview.
+     Wait for an explicit yes to exactly this preview. A plan the user declined stays valid
+     for 24 hours: never run it, and after any change use only the plan of the newest preview.
    - **Send**: the same command with `run --yes --plan PLAN`, PLAN being that dry run's `plan`:
      ```
      python "<SKILL_DIR>/scripts/lineq.py" run --yes --plan PLAN -- send CHAT_ID --stdin --json < TEXT.txt
@@ -227,6 +227,8 @@ for real. Never use `line read` just to "clear" unread counts; list unread chats
    - **A plan works for one attempt**, also when that attempt failed. `plan_used` (exit `3`):
      nothing was sent this time, but the earlier attempt may have been delivered, so check the chat
      first. Sending the same text again on purpose needs a new dry run and a new yes.
+   - **A plan expires 24 hours after its dry run.** `plan_expired` (exit `3`): nothing was sent; run
+     the dry run again and show the user the new preview.
    - `chat_name_unavailable` (exit `1`, no plan): the name lookup failed for the moment (`line` busy,
      network, timeout) and the archive has no name either. Run the dry run again shortly; if it
      keeps failing, tell the user (there is no override). Never compute a plan yourself or

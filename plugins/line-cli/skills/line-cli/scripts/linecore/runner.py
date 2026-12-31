@@ -607,8 +607,12 @@ def classify_error(
     elif known is not None:
         kind = known
         if known != "error":
-            rules = [(r[2], r[3]) for r in _STDERR_RULES if r[1] == known]
-            retryable, hint = rules[0] if rules else (known == "timeout", None)
+            rules = [r for r in _STDERR_RULES if r[1] == known]
+            # A kind can have several hints: take the one for this text when there is one.
+            rule = next((r for r in rules if r[0] in lowered), rules[0] if rules else None)
+            retryable, hint = (rule[2], rule[3]) if rule else (known == "timeout", None)
+            if known == "usage" and rule and rule[0] not in lowered:
+                hint = f"Check the arguments with `line help {command or 'COMMAND'}`."
         message = summary or known.replace("_", " ")
     else:
         for needle, rule_kind, rule_retry, rule_hint in _STDERR_RULES:

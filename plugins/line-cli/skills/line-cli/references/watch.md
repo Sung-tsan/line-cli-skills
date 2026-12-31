@@ -41,7 +41,7 @@ broadcast.py --recipients FILE (--text TEXT | --stdin) [--file PATH] --yes --pla
   found: another chat with the same name could be hiding. A search that is still `busy` is retried
   once more after 5 s first. Use the full chat ID, which always resolves without a lookup; the dry run still
   asks for its name to show it, and marks it `NAME NOT VERIFIED` when LINE does not confirm it. Output: `display` (what to
-  show the user: every recipient, the text with hidden characters spelled out, the file),
+  show the user: every recipient with type, name and ID, the text with hidden characters spelled out, the file),
   `hidden_characters`, `warnings[]`, `recipients[]` (`query`, `id`, `name`, `type`, `name_status`,
   `name_source`, and `error` when a name lookup failed),
   `unresolved[]` (`query`, `status` = `ambiguous` | `inexact` | `incomplete` | `not_found` |
@@ -56,7 +56,7 @@ broadcast.py --recipients FILE (--text TEXT | --stdin) [--file PATH] --yes --pla
 - **`--yes` sends.** Without `--yes` it never sends. It resolves again, refuses (exit `3`, nothing
   sent) if anything is unresolved, and also if the list or text changed since the dry run.
   `--plan HASH` is **required** with `--yes` (exit `2` without it): the `plan` of the approved
-  dry run, a hash of the resolved chat IDs, the text and, for `--file`, the path, size and
+  dry run (it does not expire), a hash of the resolved chat IDs, the text and, for `--file`, the path, size and
   SHA-256 of the file's bytes. Then it
   sends one recipient after another with `--delay` seconds between recipients (default 3), to stay
   clear of rate limits.
@@ -120,8 +120,8 @@ How it works:
    `chats_synced`, `ignored_messages`, `sync_failures`, `notifications`, `restarts`, `gaps`), and
    `warnings` (settings in `config.toml` that could not be used, also logged at start).
 6. When it cannot find out which account is logged in (`whoami` failed), it logs a warning and asks
-   again every 10 minutes. Until then own messages in a chat never synced before may not read `Me`;
-   they are corrected once the answer is there.
+   again every 10 minutes. Until then own messages in a chat never synced before may not read `Me`,
+   also after a full sync; they are corrected once the answer is there.
 
 ### Which chats are archived
 

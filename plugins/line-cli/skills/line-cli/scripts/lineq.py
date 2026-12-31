@@ -15,7 +15,8 @@ Exit codes
   2  usage error
   3  needs a decision: resolve found several/inexact matches or its lookup was incomplete (a
      search failed, so nothing is picked), or run needs --yes; send: the dry run is waiting for
-     the user, or the plan does not match or was already used (nothing sent)
+     the user, or the plan does not match, is older than 24 hours or was already used (nothing
+     sent)
   4  resolve: nothing matched
 """
 
@@ -368,8 +369,8 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument(
         "--plan",
         metavar="HASH",
-        help="send only: `plan` value from the dry run; REQUIRED with --yes, works once, refused "
-        "if anything changed",
+        help="send only: `plan` value from the dry run; REQUIRED with --yes, works once and for "
+        "24 hours, refused if anything changed",
     )
     run.add_argument(
         "--allow-non-e2ee",
@@ -447,7 +448,8 @@ def run_send(
                 "kind": "confirmation_required",
                 "message": "Dry run: nothing was sent. Show the user preview.display unchanged and "
                 "any warnings. Only after an explicit yes to exactly that, run the same command "
-                f"with `run --yes --plan {plan}`. The plan works for one attempt.",
+                f"with `run --yes --plan {plan}`. The plan works for one attempt, within "
+                f"{sendplan.PLAN_LIFETIME // 3600} hours.",
             },
             EXIT_DECIDE,
             mode="dry_run",
@@ -467,6 +469,19 @@ def run_send(
             EXIT_DECIDE,
             given_plan=args.plan,
         )
+    expired = sendplan.plan_expired(args.plan)
+    if expired and sendplan.plan_used(args.plan):  # its attempt matters more than its age
+        return _refuse_used(args.plan)
+    if expired:
+        return _refuse_send(
+            {
+                "kind": "plan_expired",
+                "message": f"{expired}, so its plan is no longer valid and nothing was sent. Run "
+                "the dry run again and show the user the new preview.",
+            },
+            EXIT_DECIDE,
+            given_plan=args.plan,
+        )
     if request.attachment is None:
         return _send_once(args, request, None, config)
     try:
@@ -474,6 +489,19 @@ def run_send(
             return _send_once(args, request, copy, config)
     except attach.AttachmentError as exc:  # the copy was not written: the plan is still unused
         return _refuse_send(exc.to_dict(), EXIT_FAIL)
+
+
+def _refuse_used(plan: str) -> int:
+    return _refuse_send(
+        {
+            "kind": "plan_used",
+            "message": "This plan was already used for a send attempt, so nothing was sent "
+            "this time. The earlier attempt may have been delivered: read the chat's latest "
+            "messages first. Sending again needs a new dry run and a new yes.",
+        },
+        EXIT_DECIDE,
+        given_plan=plan,
+    )
 
 
 def _send_once(
@@ -492,16 +520,7 @@ def _send_once(
             EXIT_FAIL,
         )
     if not claimed:
-        return _refuse_send(
-            {
-                "kind": "plan_used",
-                "message": "This plan was already used for a send attempt, so nothing was sent "
-                "this time. The earlier attempt may have been delivered: read the chat's latest "
-                "messages first. Sending again needs a new dry run and a new yes.",
-            },
-            EXIT_DECIDE,
-            given_plan=args.plan,
-        )
+        return _refuse_used(args.plan)
     argv = with_e2ee_policy(
         sendplan.send_argv(request, file), allow_non_e2ee=not request.require_e2ee
     )

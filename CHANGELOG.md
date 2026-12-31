@@ -5,6 +5,10 @@ All notable changes to this project are documented here. Format based on
 
 ## [Unreleased]
 
+## [0.4.0+sung.1] - 2026-12-31
+
+First release of the `Sung-tsan` fork, on top of upstream 0.4.0.
+
 Targets line-cli v0.9.2 (was v0.9.0). The installer scripts are byte-identical from v0.4.0 to
 v0.9.2 (compared in a local upstream clone), so the pinned SHA-256 hashes did not change; `setup.py`
 now pins v0.9.2 (and also knows v0.9.1). Nothing was run live on v0.9.2.
@@ -33,6 +37,9 @@ now pins v0.9.2 (and also knows v0.9.1). Nothing was run live on v0.9.2.
   command cannot deliver the message twice. Used plans are recorded as tiny files in `used-plans/` in
   the skill's data folder and are never deleted automatically; if one cannot be written nothing is
   sent (`plan_not_recorded`). Every dry run gives a new plan.
+- An unused plan of a single send expires 24 hours after its dry run (`plan_expired`, exit 3, nothing
+  sent, the plan is not marked as used). The issue time is part of the plan; one from the future is
+  refused too. `broadcast.py` plans do not expire.
 - When the chat's name cannot be looked up for the moment and the archive has none, no plan is issued
   (`chat_name_unavailable`); a name from the archive is labelled as such, and any other unknown name
   shows `NAME NOT VERIFIED`. This includes the generic `LINE request failed` that line v0.9.2 prints
@@ -72,6 +79,16 @@ now pins v0.9.2 (and also knows v0.9.1). Nothing was run live on v0.9.2.
   and rows finished before a crash are in the final report; a folder moved back by hand is migrated
   again; a rollback restores the old account ID; the printed recovery command has all its flags; a
   misspelt `archive_root` refuses the run.
+- `migrate_archive.py`: a folder that was synced under its old chat ID after the new login is no longer
+  reported as a chat the user left (`not_found`), nor as `doubtful_match` because of that sync's time.
+  It gets the normal evidence levels with a warning. "Left" now needs an unchanged account ID, no
+  `former_self_mids` and a chat ID in the current format.
+- `watch.py`: own messages are also corrected later in chats whose full sync ran while `whoami` failed.
+- The preview no longer calls an emoji newer than Python's Unicode data a hidden character. It is still
+  shown as `<U+...>`, listed as `Unknown:`, with a `note` in `hidden_characters`.
+- The `broadcast.py` display shows the type of every recipient (`[group]`, `[direct]`, `[room]`).
+- Hints for `--error-format=json` errors match the message: a failed send with wrong arguments no longer
+  points to `line help download`.
 - `watch.py` archives chats whose folder name starts with `_`.
 - `LINE rejected the recipient's Letter Sealing key ...` is reported as "nothing was sent" only when
   `line` says so. Its `inspect history before retrying` variant is now a plain `error` that may have
@@ -120,8 +137,8 @@ now pins v0.9.2 (and also knows v0.9.1). Nothing was run live on v0.9.2.
   `NAME NOT VERIFIED` when LINE does not confirm it. The approved run looks nobody up.
 - `migrate_archive.py`: `--skip OLD_ID` leaves out a pair the user did not recognise. Messages shared
   with the folder a sync already made count as proof. New status `doubtful_match` (LINE serves
-  messages that an earlier sync should have saved), which no flag overrides. A folder saved under the
-  account ID that is signed in now is never matched by name, because its chat ID did not change.
+  messages that an earlier sync should have saved), which no flag overrides. A folder of a
+  chat that was left on the current login is never matched by name, because its chat ID did not change.
 - `sync.py --all` and `watch.py` report settings they could not use in `warnings`; a sync says when
   it could not check which account is logged in. `watch.py` asks again every 10 minutes and then
   corrects the affected `messages.md`.

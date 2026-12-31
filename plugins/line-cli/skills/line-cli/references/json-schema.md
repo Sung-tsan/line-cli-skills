@@ -187,18 +187,19 @@ sent: false, mode: "dry_run", preview, plan, warnings}` with `error.kind` `confi
 | `display` | The block to show the user unchanged. Each line of the message starts with `\| `. |
 | `chat` | `id`, `type` (`direct`, `group`, `room`), `name` (or null), `name_status` (`resolved`, `not_found`, `lookup_failed`), `name_source` (`line`, `archive` or null), `error` when the lookup failed. |
 | `kind` | `text`, `file` or `image`. |
-| `text` | null, or `content`, `bytes`, `utf16_units`, `lines`, `trailing_newline`, `hidden_characters[]` (`code` such as `U+200B`, `count`). |
+| `text` | null, or `content`, `bytes`, `utf16_units`, `lines`, `trailing_newline`, `hidden_characters[]` (`code` such as `U+200B`, `count`, and `note` only when it may be an emoji newer than this Python's Unicode data). |
 | `attachment` | null, or `path` (resolved), `name`, `bytes`, `sha256`; for an image also `note`. |
 | `reply_to` | null, or `id`, `status` (`found`, `not_found`, `lookup_failed`), `source` (`archive`, `line`), `time`, `sender`, `first_line`. |
 | `mentions[]` | `start`, `end`, `text`, `mid`, `all`, `name`, `name_source`. |
 | `require_e2ee` | bool. |
 
-`plan` looks like `1a2b3c4d-0123456789ab`, differs on every dry run and works once. When no plan can be
+`plan` looks like `1a2b3c4d-6b49d200-0123456789ab` (random part, issue time, digest), differs on every
+dry run, works once and expires after 24 hours. When no plan can be
 issued (exit 1 or 2) `preview` and `plan` are absent.
 
 `run --yes --plan PLAN -- send ...` returns the usual envelope with line's object above in `data`, plus
 `plan`; a failed attempt adds `may_have_been_delivered` and `message`. A refusal has `sent: false` and
-`error.kind` `plan_mismatch`, `plan_used` (both with `given_plan`) or `plan_not_recorded`.
+`error.kind` `plan_mismatch`, `plan_expired`, `plan_used` (these with `given_plan`) or `plan_not_recorded`.
 
 ## react and unsend
 

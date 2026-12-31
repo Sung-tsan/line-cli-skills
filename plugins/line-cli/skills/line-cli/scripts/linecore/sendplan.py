@@ -1,9 +1,10 @@
 """Preview and single-use approval of one ``line send`` (stdlib only).
 
 A dry run parses the arguments strictly, builds a preview for the human and issues a ``plan``:
-``<nonce>-<digest>``, where the digest covers the nonce and everything LINE will receive. The apply
-step rebuilds the request from the same inputs, compares the digest and claims the plan with an
-exclusive marker file before ``line`` is called, so one approval gives at most one send attempt.
+``<nonce>-<issue time>-<digest>``, where the digest covers the nonce, the issue time and everything
+LINE will receive. The apply step rebuilds the request from the same inputs, compares the digest,
+refuses a plan older than PLAN_LIFETIME and claims the plan with an exclusive marker file before
+``line`` is called, so one approval gives at most one send attempt.
 
 It stops mistakes, drift and blind repeats. It is not a security boundary: whoever has a shell can
 compute a plan or run ``line send`` directly.
@@ -32,7 +33,10 @@ MAX_MENTIONS = 100
 REPLY_WINDOW = 100  # newest messages searched for a reply target that is not archived
 FIRST_LINE_LIMIT = 200
 
-PLAN = re.compile(r"([0-9a-f]{8})-[0-9a-f]{12}")
+PLAN_LIFETIME = 24 * 3600  # seconds from the dry run; an unused plan is refused after that
+CLOCK_TOLERANCE = 5 * 60  # seconds a plan may seem to come from the future (clock corrections)
+
+PLAN = re.compile(r"([0-9a-f]{8})-([0-9a-f]{8})-[0-9a-f]{12}")  # nonce, issue time, digest
 USER_MID = re.compile(r"[uU][A-Za-z0-9_-]{43}|u[0-9a-f]{32}")
 GO_DURATION = re.compile(r"0|(?:\d+(?:\.\d+)?(?:ns|us|µs|ms|s|m|h))+")
 VALUE_FLAGS = frozenset({"text", "file", "image", "reply-to", "mentions", "timeout"})
@@ -53,6 +57,8 @@ IMAGE_NOTE = (
     "LINE receives a re-encoded JPEG (at most about 1280x1280 pixels in area, quality 60, metadata "
     "removed, renamed .jpg), so the SHA-256 covers the source file only."
 )
+
+_now = time.time  # indirection so tests can move the clock
 
 
 class SendUsageError(ValueError):
@@ -269,12 +275,13 @@ def load_request(
 # ---------------------------------------------------------------- plan
 
 
-def _plan(request: SendRequest, nonce: str) -> str:
+def _plan(request: SendRequest, nonce: str, issued: str) -> str:
     file = request.attachment
     payload = {
-        "v": 1,
+        "v": 2,
         "op": "send",
         "nonce": nonce,
+        "issued": issued,
         "chat_id": request.args.chat_id,
         "kind": request.kind,
         "text": request.text,
@@ -283,29 +290,44 @@ def _plan(request: SendRequest, nonce: str) -> str:
         "mentions": list(request.mentions),
         "require_e2ee": request.require_e2ee,
     }
-    return f"{nonce}-{plan_digest(payload)}"
+    return f"{nonce}-{issued}-{plan_digest(payload)}"
 
 
 def new_plan(request: SendRequest) -> str:
     """A fresh plan. The nonce makes every dry run's plan different, so the user can approve the
     same text twice while one approval still works only once."""
-    return _plan(request, secrets.token_hex(4))
+    return _plan(request, secrets.token_hex(4), f"{int(_now()):08x}")
 
 
 def plan_matches(request: SendRequest, plan: str) -> bool:
     match = PLAN.fullmatch(plan)
-    return bool(match) and _plan(request, match.group(1)) == plan
+    return bool(match) and _plan(request, match.group(1), match.group(2)) == plan
+
+
+def plan_expired(plan: str) -> str | None:
+    """Why a matching plan is no longer valid, or None. A plan from the future cannot be dated."""
+    match = PLAN.fullmatch(plan)
+    age = _now() - int(match.group(2), 16) if match else PLAN_LIFETIME + 1
+    if age > PLAN_LIFETIME:
+        return f"The dry run is more than {PLAN_LIFETIME // 3600} hours old"
+    if age < -CLOCK_TOLERANCE:
+        return "The dry run lies in the future (this computer's clock was changed)"
+    return None
 
 
 def used_plans_dir() -> Path:
     return default_archive_dir().parent / "used-plans"
 
 
+def plan_used(plan: str) -> bool:
+    return os.path.exists(used_plans_dir() / plan)
+
+
 def claim_plan(plan: str) -> bool:
     """Mark a matching plan as used; False when it already was. OSError: it could not be recorded.
 
     One tiny file per attempted send, named after the plan and holding only the time. Nothing here
-    deletes them: a removed marker would make its plan valid again.
+    deletes them: a removed marker would make its plan valid again until it expires.
     """
     folder = used_plans_dir()
     folder.mkdir(parents=True, exist_ok=True)
@@ -478,6 +500,15 @@ IGNORABLE = (
     (0xE0000, 0xE0FFF),
 )
 SELECTOR_BASES = "#*0123456789\u203c\u2049\u3030"  # besides symbols: keycaps and emoji punctuation
+# Blocks in which every new Unicode version adds emoji.
+EMOJI_BLOCKS = (
+    (0x1F300, 0x1F64F),
+    (0x1F680, 0x1F6FF),
+    (0x1F7E0, 0x1F7FF),
+    (0x1F900, 0x1F9FF),
+    (0x1FA70, 0x1FAFF),
+)
+MAYBE_EMOJI = "may be an emoji newer than this Python's Unicode data"
 BLANK = "\u115f\u1160\u3164\uffa0\u2800"  # letters and symbols that are drawn as nothing
 EMOJI_MODIFIERS = "\ufe0f\U0001f3fb\U0001f3fc\U0001f3fd\U0001f3fe\U0001f3ff"
 
@@ -496,6 +527,13 @@ def _invisible(char: str) -> bool:
         char in BLANK
         or unicodedata.category(char) in ("Cc", "Cf", "Cn", "Co", "Zl", "Zp")
         or any(first <= ord(char) <= last for first, last in IGNORABLE)
+    )
+
+
+def maybe_new_emoji(char: str) -> bool:
+    """Unassigned as far as this Python knows, but where emoji are added: it cannot be verified."""
+    return unicodedata.category(char) == "Cn" and any(
+        first <= ord(char) <= last for first, last in EMOJI_BLOCKS
     )
 
 
@@ -541,16 +579,19 @@ def visible(text: str, *, one_line: bool = False) -> str:
 
 
 def text_facts(text: str) -> dict[str, Any]:
-    hidden: dict[str, int] = {}
+    hidden: dict[str, dict[str, Any]] = {}
     for char in (c for c, is_hidden in _marked(text) if is_hidden):
-        hidden[_code(char)] = hidden.get(_code(char), 0) + 1
+        entry = hidden.setdefault(_code(char), {"code": _code(char), "count": 0})
+        entry["count"] += 1
+        if maybe_new_emoji(char):
+            entry["note"] = MAYBE_EMOJI
     return {
         "content": text,
         "bytes": len(text.encode("utf-8")),
         "utf16_units": _units(text),
         "lines": len(text.rstrip("\n").split("\n")),
         "trailing_newline": text.endswith("\n"),
-        "hidden_characters": [{"code": c, "count": n} for c, n in hidden.items()],
+        "hidden_characters": list(hidden.values()),
     }
 
 
@@ -695,11 +736,23 @@ def render_name(name: str | None, status: str, source: str | None) -> str:
     return shown
 
 
+def split_hidden(facts: dict[str, Any]) -> tuple[str, str]:
+    """``hidden_characters`` as text: (certainly hidden or meaningless, perhaps a new emoji)."""
+    rows = facts["hidden_characters"]
+    hidden, unknown = (
+        ", ".join(f"{h['code']} x{h['count']}" for h in rows if ("note" in h) is noted)
+        for noted in (False, True)
+    )
+    return hidden, unknown
+
+
 def render_text(facts: dict[str, Any]) -> list[str]:
     out = []
-    if facts["hidden_characters"]:
-        listed = ", ".join(f"{h['code']} x{h['count']}" for h in facts["hidden_characters"])
-        out.append(f"Hidden:     {listed} (shown below as <U+...>)")
+    hidden, unknown = split_hidden(facts)
+    if hidden:
+        out.append(f"Hidden:     {hidden} (shown below as <U+...>)")
+    if unknown:
+        out.append(f"Unknown:    {unknown} ({MAYBE_EMOJI}; shown below as <U+...>)")
     out.append(
         f"Text:       {facts['lines']} line(s), {facts['utf16_units']} UTF-16 units "
         '(each line is shown after "| ")'

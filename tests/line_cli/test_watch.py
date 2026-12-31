@@ -60,6 +60,7 @@ class FakeSyncer:
         self.calls: list[str] = []
         self.fail = fail or {}
         self.live_mid: str | None = None
+        self.self_error: str | None = None  # like Syncer: why the last `whoami` gave no answer
         self.asked = 0
 
     def self_mid(self):
@@ -1098,6 +1099,62 @@ def test_an_unknown_own_id_is_asked_for_again_and_fixes_old_renders(archive_root
     assert loop.flush_due()  # without waiting for another message
     assert "**Me**: new mine" in rendered() and loop.self_mid == ME
     assert not loop.pending() and not loop.flush_due()
+
+
+def test_a_full_sync_without_an_own_id_is_corrected_too(archive_root, fake_line):
+    """`whoami` failed at start and during the initial sync of a chat never synced before."""
+    archive_root.mkdir()
+    folder = archive_root / f"Family__{CHAT}"
+    folder.mkdir()
+    window = messages_rule([msg(1, 0, "mine", ME), msg(2, 1, "hers", ALICE)])
+    config, _ = load_config_safe()
+    offline = rule(["whoami", "--json"], exit=1, stderr="line: dial tcp: i/o timeout")
+    fake_line.scenario(base_rules(offline, window))
+    options = watch.Options(types=(), max_bytes=1, download=False)
+    syncer = watch.Syncer(config=config, options=options)
+    loop = make_loop(
+        archive_root, syncer=syncer, archive_all=False, initial_sync=True, settle=0.0, self_mid=None
+    )
+    loop.flush()
+    assert loop.stats.chats_synced == 1
+    assert "**Me**: mine" not in (folder / "messages.md").read_text(encoding="utf-8")
+    assert not loop.flush_due()
+
+    fake_line.scenario(base_rules(window))
+    loop.test_clock.sleep(watch.NAME_RETRY)
+    assert loop.flush_due()  # without waiting for another message
+    loop.flush()
+    assert "**Me**: mine" in (folder / "messages.md").read_text(encoding="utf-8")
+    assert loop.stats.chats_synced == 1 and not loop.pending() and not loop.flush_due()
+
+
+def test_a_sync_that_lost_the_known_own_id_is_rendered_again(archive_root):
+    """The watcher knows the ID, only the sync's own `whoami` failed."""
+    folder = named_chat(archive_root, sender=ME, name="Owner")
+    store.write_jsonl(folder / "messages.jsonl", [msg(1, 0, "mine", ME)])
+    loop = make_loop(archive_root, archive_all=False, initial_sync=True, settle=0.0)
+    loop.test_syncer.self_error = "network"
+    loop.flush()
+    assert loop.stats.chats_synced == 1 and loop.render_only == {CHAT}
+    loop.test_syncer.self_error = None
+    loop.flush()
+    assert not loop.pending() and loop.stats.chats_synced == 1
+    assert "**Me**: mine" in (folder / "messages.md").read_text(encoding="utf-8")
+
+
+def test_correcting_own_messages_does_not_bring_back_a_deleted_folder(archive_root):
+    folder = named_chat(archive_root)
+    loop = make_loop(archive_root, archive_all=False, initial_sync=True, self_mid=None)
+    loop.test_syncer.self_error = "network"
+    loop.flush()
+    for path in folder.iterdir():
+        path.unlink()
+    folder.rmdir()
+    loop.test_syncer.live_mid = ME
+    loop.test_clock.sleep(watch.NAME_RETRY)
+    calls = list(loop.test_syncer.calls)
+    loop.flush()
+    assert loop.self_mid == ME and loop.test_syncer.calls == calls
 
 
 def test_main_reports_settings_it_could_not_use(fake_line, archive_root, capsys):
