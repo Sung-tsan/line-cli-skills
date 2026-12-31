@@ -174,7 +174,7 @@ line chats [--search TEXT] [--all] [--limit N] [--show-ids] [--json]
 line members CHAT [--json] [--timeout DURATION]
 ```
 
-- v0.5.0. Groups only: direct chats and legacy rooms are unsupported. Read-only; never registers
+- v0.5.0. Groups and, since v0.8.0, legacy rooms; direct chats are unsupported. Read-only; never registers
   keys or sends read receipts (docs/CLI.md "List group members and mention someone").
 - `--json`: `schema_version: 1` envelope with `chat`, `members[]`, `invitees[]` (each `mid`, `name`
   or `null`, `name_status` `resolved`/`unavailable`, `self`), sorted by MID, plus

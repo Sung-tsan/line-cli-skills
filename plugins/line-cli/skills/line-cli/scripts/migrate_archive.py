@@ -2,7 +2,7 @@
 """migrate_archive - re-bind archive folders to new chat IDs after the login channel changed.
 
 Usage
-  migrate_archive.py [--map OLD_ID=NEW_ID ...] [--accept-name-only]           # dry run
+  migrate_archive.py [--map OLD_ID=NEW_ID ...] [--skip OLD_ID ...] [--accept-name-only]  # dry run
   migrate_archive.py --yes --plan HASH [--accept-name-only]                   # apply that plan
   both: [--max-pages N] [--delay SECONDS]
 
@@ -16,7 +16,10 @@ evidence:
               message was possible: LINE serves no history, or only newer messages
 
 name_only folders are listed separately and are applied only with --accept-name-only on BOTH runs
-(it is part of the plan). A contradiction is never applied: a served message whose ID is archived
+(it is part of the plan); --skip leaves out a folder whose chat the user did not recognise. A folder
+saved under the account ID that is signed in now is never name_only: its IDs did not change, so that
+chat was left. Served messages that an earlier sync should have saved make a match doubtful, which
+no flag overrides. A contradiction is never applied: a served message whose ID is archived
 with another created_time or another readable text, or served history that reaches back into the
 archived period without one shared message. --map replaces the name lookup only; it needs `proven`.
 
@@ -76,7 +79,8 @@ RESERVED = {emoji.DIRNAME, MIGRATION_DIR}
 MAP_NAME = "id_map.json"
 ANCHOR = 20  # read back to the 20th newest archived message, so an unsent one hides no overlap
 DEFAULT_DELAY = 1.0  # seconds between folders; keeps clear of LINE's rate limits
-FATAL_KINDS = SYSTEMIC | {"authentication_failed"}  # every further LINE call would fail as well
+FATAL_KINDS = SYSTEMIC  # every further LINE call would fail as well
+CLOCK_TOLERANCE = 10 * 60 * 1000  # ms; this computer's clock may be ahead of LINE's
 FAILED = {"lookup_error", "read_failed", "unreadable"}
 UNFINISHED = {"started", "rollback_failed"}  # journal states of a folder that may be half moved
 PLAN_KEYS = (
@@ -86,6 +90,9 @@ PLAN_KEYS = (
     "name",
     "matched_by",
     "evidence",
+    "reason",
+    "warned",
+    "name_from",
     "action",
     "new_folder",
     "target_folder",
@@ -309,7 +316,8 @@ def probe(row: dict[str, Any], root: Path, config: Config, max_pages: int) -> di
     """Compare the archive with what LINE serves for the candidate chat. Changes nothing.
 
     Returns ``{verdict, reason, probe, unknown_history, gaps, needs_backfill, warnings}``.
-    ``verdict`` is proven | name_only | contradiction | target_taken | not_reached | read_failed.
+    ``verdict`` is proven | name_only | contradiction | doubtful_match | target_taken |
+    not_reached | read_failed.
     """
     folder = root / row["folder"]
     records, warnings, _ = load_records(folder)
@@ -330,12 +338,19 @@ def probe(row: dict[str, Any], root: Path, config: Config, max_pages: int) -> di
     in_target = [m for m in target if m["id"] in by_id]
     conflicts = [m["id"] for m in shared + in_target if contradicts(by_id[m["id"]], m)]
     overlap = sum(1 for m in shared if 0 < store._time(m) == store._time(by_id[m["id"]]))
+    in_common = sum(1 for m in in_target if 0 < store._time(m) == store._time(by_id[m["id"]]))
+    bound = load_state(root / row["target_folder"]) if row["target_folder"] else {}
+    bound = [m for m in bound.get("id_migrations") or [] if isinstance(m, dict)]
+    # What a sync saved for the new ID counts like served history, unless the folder got its
+    # messages from an archive that was itself matched by name only.
+    target_counts = not any(m.get("evidence") == "name_only" for m in bound)
     others = dated(served + target)
     served_times = dated(served)
     out: dict[str, Any] = {
         "reason": None,
         "probe": {
             "overlap": overlap,
+            "overlap_in_target": in_common,
             "served_messages": len(served),
             "oldest_served": iso_utc(served_times[0][0]) if served_times else None,
             "newest_archived": iso_utc(times[-1][0]) if times else None,
@@ -350,7 +365,7 @@ def probe(row: dict[str, Any], root: Path, config: Config, max_pages: int) -> di
         out.update(verdict="contradiction", reason="same_id_different_message")
         out["probe"]["conflicts"] = len(set(conflicts))
         return out
-    if overlap:
+    if overlap or (in_common and target_counts):
         out["verdict"] = "proven"
     elif fetched.page_limit_hit:
         return {**out, "verdict": "not_reached", "reason": "page_limit"}
@@ -358,17 +373,21 @@ def probe(row: dict[str, Any], root: Path, config: Config, max_pages: int) -> di
         return {**out, "verdict": "read_failed", "reason": "history_incomplete"}
     elif times and others and others[0][0] <= times[-1][0] and not in_target:
         return {**out, "verdict": "contradiction", "reason": "same_period_no_shared_message"}
-    elif row["target_folder"] and load_state(root / row["target_folder"]).get("id_migrations"):
+    elif bound and not in_target:
         return {**out, "verdict": "target_taken", "reason": "another_archive_already_bound"}
     else:
         out["verdict"] = "name_only"
-        if not times:
+        if in_target:
+            out["reason"] = "shares_messages_with_a_name_only_archive"
+        elif not times:
             out["reason"] = "archive_has_no_dated_message"
         elif served:
             out["reason"] = "served_history_starts_after_archive"
         else:
             out["reason"] = "no_history_served"
-        _note_unknown_history(out, load_state(folder), times, others, served_times)
+        if _note_unknown_history(out, load_state(folder), times, others, served_times):
+            out.update(verdict="doubtful_match", reason="served_messages_an_earlier_sync_lacks")
+            return out
 
     # A sync only pages back to the newest message of the merged folder, never behind it.
     newer = dated(target)
@@ -394,8 +413,11 @@ def _note_unknown_history(
     times: list[tuple[int, str]],
     others: list[tuple[int, str]],
     served_times: list[tuple[int, str]],
-) -> None:
-    """Nobody can say what was written between the last sync and the oldest served message."""
+) -> bool:
+    """Nobody can say what was written between the last sync and the oldest served message.
+
+    True when LINE serves messages that the last sync should have saved: probably another chat.
+    """
     try:
         synced = int(datetime.fromisoformat(state["last_sync_at"]).timestamp() * 1000)
     except (KeyError, TypeError, ValueError):
@@ -403,7 +425,7 @@ def _note_unknown_history(
     oldest = others[0] if others else None
     start = times[-1][0] if times else 0
     if oldest and oldest[0] <= start:
-        return  # the new ID's folder already overlaps the archive: nothing is missing in between
+        return False  # the new ID's folder overlaps the archive: nothing is missing in between
     if synced > start and (oldest is None or synced < oldest[0]):
         start = synced
     out["unknown_history"] = {
@@ -412,12 +434,14 @@ def _note_unknown_history(
     }
     if times:
         out["gaps"].append(_gap(times[-1], oldest, start))
-        missed = sum(1 for t, _ in served_times if times[-1][0] < t <= synced)
+        missed = [t for t, _ in served_times if times[-1][0] < t <= synced]
         if missed:
             out["warnings"].append(
-                f"LINE serves {missed} message(s) from before the last sync that the archive does "
-                "not have: check with the user that this is the same chat"
+                f"LINE serves {len(missed)} message(s) from before the last sync that the archive "
+                "does not have: check with the user that this is the same chat"
             )
+            return missed[0] <= synced - CLOCK_TOLERANCE
+    return False
 
 
 # ---------------------------------------------------------------- private files
@@ -490,6 +514,7 @@ def _orphan_row(folder: Path, old_id: str) -> dict[str, Any]:
     row.update(
         name=name if from_state else store.folder_label(folder, old_id),
         name_from="state" if from_state else "folder",
+        saved_as=state.get("self_mid") if state.get("chat_id") == old_id else None,
         archived_messages=len(records),
         newest_message_id=times[-1][1] if times else None,
         messages_sha256=digest,
@@ -547,8 +572,11 @@ def _choose_action(row: dict[str, Any], root: Path) -> None:
         row.update(status="unreadable_lines", message="; ".join(broken))
 
 
-def _judge(row: dict[str, Any], facts: dict[str, Any], accept_name_only: bool) -> None:
+def _judge(
+    row: dict[str, Any], facts: dict[str, Any], accept_name_only: bool, self_mid: str
+) -> None:
     verdict = facts["verdict"]
+    row["warned"] = bool(facts["warnings"])
     for key in ("reason", "probe", "unknown_history", "needs_backfill", "warnings", "error"):
         if facts.get(key) is not None:
             row[key] = facts[key]
@@ -556,6 +584,13 @@ def _judge(row: dict[str, Any], facts: dict[str, Any], accept_name_only: bool) -
         row["evidence"] = verdict
     if verdict == "proven":
         row["status"] = "ready"
+    elif verdict == "name_only" and row["saved_as"] == self_mid:
+        row.update(
+            status="not_found",
+            message="This archive was already saved under the account ID that is signed in now, so "
+            "the login change did not change its chat ID: the user probably left that chat, and "
+            "the chat found is another one with the same name.",
+        )
     elif verdict == "name_only" and row["matched_by"] == "map":
         row["status"] = "unproven_map"
         row["message"] = "A mapped chat needs a shared message, and LINE serves none."
@@ -572,6 +607,9 @@ def _judge(row: dict[str, Any], facts: dict[str, Any], accept_name_only: bool) -
         row["status"] = verdict
         messages = {
             "contradiction": "This does not look like the archived chat. It is never applied.",
+            "doubtful_match": "LINE serves messages from before the last sync that the archive "
+            "does not have, so this is probably another chat with the same name. It is not applied "
+            "without a shared message.",
             "not_reached": "The archive was not reached. Try a higher --max-pages.",
             "target_taken": "Another old archive is already bound to this chat, and no message "
             "shows that this one belongs to it too.",
@@ -613,6 +651,9 @@ def dry_run(args: argparse.Namespace, config: Config) -> tuple[dict[str, Any], i
     root = config.archive_root
     base = root / MIGRATION_DIR
     mapping = parse_maps(args.map)
+    skip = {value.strip().removeprefix("id:") for value in args.skip}
+    if skip & set(mapping):
+        raise Stop("usage", "--map and --skip name the same folder", EXIT_USAGE)
     folders = list_dirs(root)
     require_no_watcher(config)
     self_mid = live_self_mid(config)
@@ -637,8 +678,16 @@ def dry_run(args: argparse.Namespace, config: Config) -> tuple[dict[str, Any], i
     unused = set(mapping) - {r["old_id"] for r in rows}
     if unused:
         raise Stop("usage", f"--map: no orphaned folder has the ID {sorted(unused)[0]}", EXIT_USAGE)
+    unused = skip - {r["old_id"] for r in rows}
+    if unused:
+        raise Stop(
+            "usage", f"--skip: no orphaned folder has the ID {sorted(unused)[0]}", EXIT_USAGE
+        )
+    for row in rows:
+        if row["old_id"] in skip:
+            row.update(status="skipped", message="Left out with --skip.")
     _block_duplicates(
-        rows,
+        [r for r in rows if r["status"] != "skipped"],
         "old_id",
         "duplicate_source",
         "Several folders have this old chat ID; merge them first.",
@@ -666,7 +715,7 @@ def dry_run(args: argparse.Namespace, config: Config) -> tuple[dict[str, Any], i
             except OSError as exc:
                 row.update(status="unreadable", message=str(exc))
                 continue
-            _judge(row, facts, args.accept_name_only)
+            _judge(row, facts, args.accept_name_only, self_mid)
         if row["new_id"] not in live:
             row.setdefault("warnings", []).append("the new chat ID is not in LINE's chat list")
 
@@ -676,6 +725,7 @@ def dry_run(args: argparse.Namespace, config: Config) -> tuple[dict[str, Any], i
         "name_only": [],
         "needs_user": [],
         "not_found": [],
+        "skipped": [],
         "failed": [],
     }
     for row in rows:
@@ -691,7 +741,7 @@ def dry_run(args: argparse.Namespace, config: Config) -> tuple[dict[str, Any], i
             "self_mid": self_mid,
             "accept_name_only": args.accept_name_only,
             "max_pages": args.max_pages,
-            "rows": [{key: row[key] for key in PLAN_KEYS} for row in ready],
+            "rows": [{key: row.get(key) for key in PLAN_KEYS} for row in ready],
         }
         plan = plan_digest(payload)
         write_private_json(base / f"plan-{plan}.json", payload)
@@ -710,7 +760,8 @@ def dry_run(args: argparse.Namespace, config: Config) -> tuple[dict[str, Any], i
         "summary": {name: len(items) for name, items in groups.items()},
         "accept_name_only": args.accept_name_only,
         "plan": plan,
-        "message": _dry_run_message(groups, plan, args.accept_name_only, unfinished),
+        "warnings": list(config.warnings),
+        "message": _dry_run_message(root, groups, plan, args.accept_name_only, unfinished),
     }
     if groups["failed"]:
         return report, EXIT_FAIL
@@ -718,12 +769,25 @@ def dry_run(args: argparse.Namespace, config: Config) -> tuple[dict[str, Any], i
     return report, EXIT_DECIDE if undecided else EXIT_OK
 
 
+def _accepted_name_only(root: Path, plan: str) -> bool:
+    try:
+        saved = read_private_json(root / MIGRATION_DIR / f"plan-{plan}.json", {})
+    except (OSError, MigrationError):
+        return False
+    return bool(saved.get("accept_name_only"))
+
+
 def _dry_run_message(
-    groups: dict[str, list[Any]], plan: str | None, accepted: bool, unfinished: list[str]
+    root: Path,
+    groups: dict[str, list[Any]],
+    plan: str | None,
+    accepted: bool,
+    unfinished: list[str],
 ) -> str:
     parts = ["Dry run: no chat folder was changed."]
     if unfinished:
-        parts.append(f"First finish the interrupted run: --yes --plan {unfinished[0]}.")
+        flag = " --accept-name-only" if _accepted_name_only(root, unfinished[0]) else ""
+        parts.append(f"First finish the interrupted run: --yes --plan {unfinished[0]}{flag}.")
     if plan:
         flag = " --accept-name-only" if accepted else ""
         parts.append(
@@ -734,7 +798,7 @@ def _dry_run_message(
         parts.append(
             "`name_only` folders match by name only, with no shared message as proof. Show them "
             "with the reason and unknown_history; only if the user accepts exactly that, dry-run "
-            "again with --accept-name-only."
+            "again with --accept-name-only, plus --skip OLD_ID for each one they did not recognise."
         )
     if groups["needs_user"]:
         parts.append("`needs_user` folders are left alone until the user decides.")
@@ -826,6 +890,14 @@ def check_evidence(row: dict[str, Any], root: Path, config: Config, pages: int) 
     if facts["verdict"] not in allowed:
         status = "failed" if facts["verdict"] in FAILED else "unproven"
         raise MigrationError(f"the evidence no longer holds ({facts['verdict']})", status)
+    if facts["verdict"] == "name_only" and (
+        facts["reason"] != row.get("reason") or (facts["warnings"] and not row.get("warned"))
+    ):  # the user accepted another situation than this one
+        raise MigrationError(
+            f"LINE's answers changed since the dry run (now: {facts['reason']}"
+            f"{'; ' + '; '.join(facts['warnings']) if facts['warnings'] else ''})",
+            "unproven",
+        )
     return facts
 
 
@@ -839,7 +911,8 @@ def _unique(path: Path) -> Path:
 
 def make_backup(run: Run, row: dict[str, Any]) -> Path:
     """What a rollback needs, complete before the first change. A rename moves the messages
-    untouched, so only state.json is copied; a merge copies both folders."""
+    untouched, so only state.json is copied, plus messages.jsonl when it has unreadable lines: the
+    next sync rewrites that file without them. A merge copies both folders."""
     dest = _unique(run.base / f"backup-{run.plan}" / store.safe_id(row["old_id"]))
     partial = dest.with_name(dest.name + ".partial")
     shutil.rmtree(partial, ignore_errors=True)
@@ -854,6 +927,8 @@ def make_backup(run: Run, row: dict[str, Any]) -> Path:
             (partial / "source").mkdir()
             if (source / store.STATE_NAME).exists():
                 shutil.copy2(source / store.STATE_NAME, partial / "source" / store.STATE_NAME)
+            if load_records(source)[1]:
+                shutil.copy2(source / store.JSONL_NAME, partial / "source" / store.JSONL_NAME)
             kept = [source]
         ids = sorted({r["id"] for folder in kept for r in load_records(folder)[0]})
         write_private_json(partial / "message_ids.json", {"ids": ids})
@@ -875,6 +950,10 @@ def backed_up_ids(backup: Path) -> set[str]:
 
 def migrate_row(run: Run, row: dict[str, Any], facts: dict[str, Any]) -> dict[str, Any]:
     backup = make_backup(run, row)
+    problem = changed_since_plan(run.root, row)  # reading and copying took a while
+    if problem:
+        shutil.rmtree(backup, ignore_errors=True)
+        raise MigrationError(problem, "changed_since_plan")
     entry = {
         "folder": row["folder"],
         "status": "started",
@@ -885,6 +964,7 @@ def migrate_row(run: Run, row: dict[str, Any], facts: dict[str, Any]) -> dict[st
         "unknown_history": facts["unknown_history"],
         "gaps": facts["gaps"],
         "needs_backfill": facts["needs_backfill"],
+        "warnings": facts["warnings"],
     }
     run.note(row, entry)  # from here on an interrupted run can be finished
     source = run.root / row["folder"]
@@ -965,7 +1045,8 @@ def write_state(run: Run, row: dict[str, Any], entry: dict[str, Any], folder: Pa
     state["chat_id"] = row["new_id"]
     store.note_self_mid(state, run.self_mid)
     state["self_mid"] = run.self_mid
-    state["name"] = state.get("name") or row["name"]
+    if not state.get("name") and row.get("name_from") != "folder":
+        state["name"] = row["name"]  # a folder label may be cut: the next sync looks the name up
 
     known = {(g.get("after_id"), g.get("before_id")) for g in state["gaps"] if isinstance(g, dict)}
     own = [{**g, "detected_at": entry["finished_at"], "plan": run.plan} for g in entry["gaps"]]
@@ -997,7 +1078,8 @@ def roll_back(
     message = str(cause) or cause.__class__.__name__
     out: dict[str, Any] = {"error": {"kind": "migration_failed", "message": message}}
     try:
-        aside = _undo_merge(run, row, entry) if row["action"] == "merge" else _undo_rename(run, row)
+        undo = _undo_merge if row["action"] == "merge" else _undo_rename
+        aside = undo(run, row, entry)
         out["status"] = "rolled_back"
         if aside:
             out["moved_aside"] = str(aside)
@@ -1011,17 +1093,25 @@ def roll_back(
     return out
 
 
-def _undo_rename(run: Run, row: dict[str, Any]) -> None:
+def _undo_rename(run: Run, row: dict[str, Any], entry: dict[str, Any]) -> None:
     source = run.root / row["folder"]
     if source.is_dir():
         return  # it was never moved
     found = chat_dirs(run.root, row["new_id"])
+    if len(found) > 1:  # a sync made another one meanwhile; ours has the name this run gave it
+        found = [p for p in found if p.name == row["new_folder"]]
     if len(found) != 1:
         raise MigrationError(f"expected one folder for the new chat ID, found {len(found)}")
     os.rename(found[0], source)  # with everything in it, newer messages included
     state = load_state(source)
     if state.get("chat_id") == row["new_id"]:
         state["chat_id"] = row["old_id"]
+        # The account ID it was saved under: the next dry run must see that the IDs changed.
+        before = load_state(run.base / entry["backup"] / "source").get("self_mid")
+        if before:
+            store.note_self_mid(state, before)
+        else:
+            state.pop("self_mid", None)
         for key in ("gaps", "id_migrations"):  # only what this run added; newer values stay
             state[key] = [
                 item
@@ -1148,7 +1238,8 @@ def apply_plan(args: argparse.Namespace, config: Config) -> tuple[dict[str, Any]
     code = EXIT_OK
     pending = []
     for row in rows:
-        if run.entry(row).get("status") == "done":
+        moved = not (root / row["folder"]).is_dir() and bool(chat_dirs(root, row["new_id"]))
+        if run.entry(row).get("status") == "done" and moved:  # not put back by hand since
             outcome[row["old_id"]] = {"status": "already_done"}
         else:
             pending.append(row)
@@ -1194,6 +1285,8 @@ def apply_plan(args: argparse.Namespace, config: Config) -> tuple[dict[str, Any]
             break
         except MigrationError as exc:
             outcome[row["old_id"]] = {"status": exc.status, "message": str(exc)}
+            if exc.status == "changed_since_plan":
+                code = EXIT_DECIDE
         except OSError as exc:  # the backup or the journal failed: nothing was changed yet
             problem = {"kind": "local_io", "message": str(exc)}
             outcome[row["old_id"]] = {"status": "failed", "error": problem}
@@ -1201,6 +1294,7 @@ def apply_plan(args: argparse.Namespace, config: Config) -> tuple[dict[str, Any]
     results, warnings = [], []
     for row in rows:
         entry = run.entry(row)
+        done = outcome.get(row["old_id"], {}).get("status") in ("migrated", "already_done")
         result = {
             "folder": row["folder"],
             "old_id": row["old_id"],
@@ -1212,10 +1306,11 @@ def apply_plan(args: argparse.Namespace, config: Config) -> tuple[dict[str, Any]
             "backup": str(run.base / entry["backup"]) if entry else None,
             "unknown_history": entry.get("unknown_history"),
             "needs_backfill": entry.get("needs_backfill", False),
+            "warnings": entry.get("warnings", []),
             **outcome.get(row["old_id"], {"status": "not_attempted"}),
         }
         results.append(result)
-        if entry.get("status") == "done":
+        if done:
             try:
                 record_mapping(run, row, entry)
             except (OSError, MigrationError) as exc:
@@ -1235,11 +1330,11 @@ def apply_plan(args: argparse.Namespace, config: Config) -> tuple[dict[str, Any]
         "results": results,
         "summary": {s: statuses.count(s) for s in dict.fromkeys(statuses)},
         "id_map": str(run.base / MAP_NAME),
-        "sync_next": [r["new_id"] for r in results if r["status"] == "migrated"],
+        "sync_next": [r["new_id"] for r in finished],  # an interrupted run never reported its own
         "config_references": config_references(
             config, {r["old_id"]: r["new_id"] for r in finished}
         ),
-        "warnings": warnings,
+        "warnings": [*config.warnings, *warnings],
         "message": (
             "Sync each chat under sync_next by its ID (not --all), with --backfill where "
             "needs_backfill is true. Tell the user every unknown_history range: messages written "
@@ -1278,6 +1373,14 @@ def build_parser() -> argparse.ArgumentParser:
         "(repeatable; a shared message is still required)",
     )
     parser.add_argument(
+        "--skip",
+        action="append",
+        default=[],
+        metavar="OLD_ID",
+        help="dry run: leave this folder out of the plan, e.g. a name-only match the user did not "
+        "recognise (repeatable)",
+    )
+    parser.add_argument(
         "--accept-name-only",
         action="store_true",
         help="also apply folders matched by name only (the user accepted that there is no proof); "
@@ -1312,15 +1415,27 @@ def main(argv: list[str] | None = None) -> int:
             raise Stop("usage", "--delay must be >= 0", EXIT_USAGE)
         if args.yes != bool(args.plan):
             raise Stop("usage", "--yes and --plan HASH go together (see the dry run)", EXIT_USAGE)
-        if args.yes and args.map:
+        if args.yes and (args.map or args.skip):
             raise Stop(
-                "usage", "--map belongs to the dry run; the plan fixes the pairs", EXIT_USAGE
+                "usage",
+                "--map and --skip belong to the dry run; the plan fixes the pairs",
+                EXIT_USAGE,
             )
         if args.plan and not re.fullmatch(r"[0-9a-f]{12}", args.plan):
             raise Stop("usage", "--plan needs the 12-digit `plan` of the dry run", EXIT_USAGE)
         config, config_error = load_config_safe()
         if config_error:  # the default archive_root would be the wrong archive
             raise Stop("config_invalid", config_error, EXIT_USAGE)
+        for warning in config.warnings:
+            runner.log(f"warning: {warning}")
+        if config.archive_root_typo:
+            raise Stop(
+                "config_invalid",
+                f"{config.config_path}: `{config.archive_root_typo}` is not a setting; the archive "
+                "folder is the top-level key `archive_root`. Nothing was read, because the default "
+                "folder would be the wrong archive.",
+                EXIT_USAGE,
+            )
         report, code = (apply_plan if args.yes else dry_run)(args, config)
     except Stop as exc:
         report, code = {"error": exc.error}, exc.code

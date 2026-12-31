@@ -258,3 +258,22 @@ def test_windows_folders_need_single_quotes_or_forward_slashes(isolated_env):
         loaded, error = cfg.load_config_safe()
         assert error is None and loaded.attachments_error is None
         assert loaded.archive_root == archive and len(loaded.attachment_allowed_dirs) == 1
+
+
+@pytest.mark.parametrize(
+    ("text", "typo"),
+    [
+        ('archive_rot = "/x"\n', "archive_rot"),
+        ('archive = "/x"\n', "archive"),
+        ('Archive_Root = "/x"\n', "Archive_Root"),
+        ('[download]\narchive_root = "/x"\n', "download.archive_root"),
+        ('archive_rot = "/x"\narchive_root = "/y"\n', None),  # the real key is there too
+        ('sending = "x"\n[watch]\narchive_chats = []\n', None),
+    ],
+)
+def test_a_misspelt_archive_root_is_recognised(tmp_path, text, typo):
+    write_config(tmp_path, text)
+    config = cfg.load_config({"XDG_CONFIG_HOME": str(tmp_path), "HOME": str(tmp_path)}, "linux")
+    assert config.archive_root_typo == typo
+    env = {"XDG_CONFIG_HOME": str(tmp_path), "HOME": str(tmp_path), cfg.ARCHIVE_ENV: "/z"}
+    assert cfg.load_config(env, "linux").archive_root_typo is None  # the variable decides

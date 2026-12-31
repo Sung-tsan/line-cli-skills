@@ -271,8 +271,18 @@ def test_config_download_settings_apply(fake_line, archive_root, capsys):
     assert [f["message_id"] for f in out["new_files"]] == ["12"]
 
 
+@pytest.mark.parametrize(
+    ("stderr", "kind"),
+    [
+        ("line: no saved LINE session; run line login", "not_logged_in"),
+        (
+            "line: LINE rejected the token refresh; run line login to sign in again",
+            "authentication_failed",
+        ),
+    ],
+)
 def test_login_problem_stops_downloading_without_marking_attachments(
-    fake_line, archive_root, capsys
+    fake_line, archive_root, capsys, stderr, kind
 ):
     window = [att(11, 1, 1), att(12, 2, 1)]
     fake_line.scenario(
@@ -280,14 +290,14 @@ def test_login_problem_stops_downloading_without_marking_attachments(
             rule(
                 prefix=["download", CHAT],
                 exit=1,
-                stderr="line: no saved LINE session; run line login",
+                stderr=stderr,
             ),
             messages_rule(window),
         )
     )
     code, out = run_sync(capsys, CHAT, "--name", "G")
     assert code == 0 and count_calls(fake_line, "download") == 1  # gave up after the first
-    assert out["failed_files"][0]["kind"] == "not_logged_in"
+    assert out["failed_files"][0]["kind"] == kind
     assert any("stopped downloading" in w for w in out["warnings"])
     state = store.read_state(archive_dir(archive_root) / "state.json", CHAT)
     assert state["failed_files"] == {}  # the attachments themselves are fine; retry next time

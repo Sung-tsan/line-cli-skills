@@ -11,7 +11,8 @@ now pins v0.9.2 (and also knows v0.9.1). Nothing was run live on v0.9.2.
 
 ### Security
 - `broadcast.py --file` now refuses (`attachment_blocked`, exit 2) symlinks and hard links, hidden
-  files and folders, key, password and session files (also by content for private keys), system and
+  files and folders, files whose names look like key, password or session files (private keys also by
+  content), system and
   application-data folders, network loopback shares, and this skill's archive (downloaded media
   included), settings and data folder. Every recipient gets a private temporary copy of exactly the
   bytes that were hashed for the plan. The dry run's `file` gains `sha256` and shows the resolved
@@ -38,7 +39,11 @@ now pins v0.9.2 (and also knows v0.9.1). Nothing was run live on v0.9.2.
   for a lost connection: the lookup is repeated once with `--error-format=json` to tell it from a
   refusal.
 - The preview starts every line of the message with `| `, so a message cannot imitate the end of the
-  preview, and also spells out blank letters (such as U+3164) and joiners outside an emoji.
+  preview, and also spells out blank letters (such as U+3164), private-use and unassigned characters, and
+  joiners and variation selectors where they have no effect.
+- More names count as password files (`passwords.*`, `*recovery-codes*`, password-manager exports). The
+  check goes by name; only private keys are recognised by content. The temporary copy of an attachment
+  is also removed when the script is terminated, and one left by a killed run after a day.
 
 ### Added
 - `migrate_archive.py` moves archive folders to the new chat IDs after the login channel changed: a
@@ -57,6 +62,17 @@ now pins v0.9.2 (and also knows v0.9.1). Nothing was run live on v0.9.2.
   live.
 
 ### Fixed
+- `may_have_been_delivered` follows one set of rules in `lineq.py` and `broadcast.py`. A lost answer is
+  never reported as "not sent" because of the cause named inside the message, and refusals that prove
+  nothing went out (blocked contact, failed preparation: new kinds `contact_blocked` and `not_sent`)
+  are no longer reported as possibly delivered.
+- `lineq.py resolve` marks a lookup that failed on a lost connection as `retryable`.
+- `migrate_archive.py`: the folders are compared with the plan again right before the move; unreadable
+  lines are kept in the backup of a rename; a name-only yes no longer covers a changed reason; warnings
+  and rows finished before a crash are in the final report; a folder moved back by hand is migrated
+  again; a rollback restores the old account ID; the printed recovery command has all its flags; a
+  misspelt `archive_root` refuses the run.
+- `watch.py` archives chats whose folder name starts with `_`.
 - `LINE rejected the recipient's Letter Sealing key ...` is reported as "nothing was sent" only when
   `line` says so. Its `inspect history before retrying` variant is now a plain `error` that may have
   been delivered.
@@ -99,8 +115,20 @@ now pins v0.9.2 (and also knows v0.9.1). Nothing was run live on v0.9.2.
   fails, every name lookup is now `incomplete`: use full chat IDs. The log line for skipped entries
   starts with `warning: `, not `[VIP] `, and the "searched active chats only" warning now names the
   kind of failure (for example `busy`) instead of always blaming upstream.
-- Fork housekeeping: CLAUDE.md and CONTRIBUTING give the commit-author rule for the `Sung-tsan` fork and adds
-  "Fork notes".
+- `broadcast.py`: the dry run has `display` (to show unchanged), `hidden_characters`, `warnings` and a
+  `name_status` per recipient. Recipients given as a full ID get their name looked up too, and
+  `NAME NOT VERIFIED` when LINE does not confirm it. The approved run looks nobody up.
+- `migrate_archive.py`: `--skip OLD_ID` leaves out a pair the user did not recognise. Messages shared
+  with the folder a sync already made count as proof. New status `doubtful_match` (LINE serves
+  messages that an earlier sync should have saved), which no flag overrides. A folder saved under the
+  account ID that is signed in now is never matched by name, because its chat ID did not change.
+- `sync.py --all` and `watch.py` report settings they could not use in `warnings`; a sync says when
+  it could not check which account is logged in. `watch.py` asks again every 10 minutes and then
+  corrects the affected `messages.md`.
+- A rejected token refresh (`authentication_failed`) stops `sync.py --all` and `watch.py` at once.
+- The login-warning eval matches the LEGY login (extra Android device) instead of LINE for Chrome.
+- Fork housekeeping: CLAUDE.md and CONTRIBUTING give the commit-author rule for the `Sung-tsan` fork, and
+  CONTRIBUTING has a new section "Fork notes".
 
 ## [0.4.0] - 2026-12-21
 

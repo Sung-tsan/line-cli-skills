@@ -39,7 +39,11 @@ broadcast.py --recipients FILE (--text TEXT | --stdin) [--file PATH] --yes --pla
   rest on a guess. A name whose lookup was **incomplete** (a search failed, which happens on some
   accounts because `line chats --search` fails there) is not accepted either, also when nothing was
   found: another chat with the same name could be hiding. A search that is still `busy` is retried
-  once more after 5 s first. Use the full chat ID, which always resolves without a lookup. Output: `recipients[]` (`query`, `id`, `name`, `type`),
+  once more after 5 s first. Use the full chat ID, which always resolves without a lookup; the dry run still
+  asks for its name to show it, and marks it `NAME NOT VERIFIED` when LINE does not confirm it. Output: `display` (what to
+  show the user: every recipient, the text with hidden characters spelled out, the file),
+  `hidden_characters`, `warnings[]`, `recipients[]` (`query`, `id`, `name`, `type`, `name_status`,
+  `name_source`, and `error` when a name lookup failed),
   `unresolved[]` (`query`, `status` = `ambiguous` | `inexact` | `incomplete` | `not_found` |
   `error`, `candidates[]` with IDs, `failed_searches[]` when a search failed, and a `message` for
   `incomplete`), `duplicates[]`, the
@@ -60,7 +64,7 @@ broadcast.py --recipients FILE (--text TEXT | --stdin) [--file PATH] --yes --pla
   `results[]` with `status` `sent` | `failed` | `not_attempted` per recipient; for a failed one
   `error` (`kind`, `message`), `failed_step` (`text` or `file`), `delivered` (steps that did go out
   before it) and `may_have_been_delivered` (`false` only for errors that prove nothing was sent,
-  such as `not_logged_in` or `busy`; for a timeout, network error or unknown error the answer may
+  such as `not_logged_in`, `busy`, `contact_blocked` or `not_sent`; for a timeout, network error or unknown error the answer may
   have been lost after delivery: look at that chat's latest messages, errors.md "Lost response").
   `summary` counts them. `sent: true` only when everyone got it.
 - **Never run a failed broadcast again**: those who already received it would get it twice. To
@@ -105,14 +109,19 @@ How it works:
    more than `sync.py`'s page limit (10 pages, 1000 messages) or an older page failed.
 4. If `line watch` exits, it is started again after 2 s, then 4, 8 ... up to 120 s; a run that
    lasted a minute starts the backoff over. It does **not** restart for: another `line watch`
-   already running (exit `3`, "only one watcher at a time"), a lost login (`not_logged_in`),
+   already running (exit `3`, "only one watcher at a time"), a lost or rejected login (`not_logged_in`,
+   `session_replaced`, `authentication_failed`),
    missing `line`, or a storage problem (exit `1`). `--max-restarts N` (default 10) gives up after N CONSECUTIVE fast failures, about 10 minutes
    of crash loop; a run that lasted a minute resets the count, so a healthy watcher runs forever
    (`0` = never restart). The summary then says `gave_up`.
 5. Ctrl-C (or SIGTERM, or `--duration`) stops `line watch`, saves the chats still waiting for a
    sync and prints one JSON summary: `stopped` (`interrupted`, `duration`, `fatal`, `gave_up`),
    `error`, and counters (`events`, `messages_archived`, `duplicate_messages`, `resync_events`,
-   `chats_synced`, `ignored_messages`, `sync_failures`, `notifications`, `restarts`, `gaps`).
+   `chats_synced`, `ignored_messages`, `sync_failures`, `notifications`, `restarts`, `gaps`), and
+   `warnings` (settings in `config.toml` that could not be used, also logged at start).
+6. When it cannot find out which account is logged in (`whoami` failed), it logs a warning and asks
+   again every 10 minutes. Until then own messages in a chat never synced before may not read `Me`;
+   they are corrected once the answer is there.
 
 ### Which chats are archived
 
@@ -144,8 +153,8 @@ session lock for moments, and a write never waits for it. Plain text messages ar
 rendered without any `line` call, so this only happens at start, after `resync_required`, for
 attachment downloads and for unknown names. Raw `line watch` alone does not block sends. `busy` on a
 write means the lock was not acquired before anything reached LINE, so **the message was not sent**.
-Tell the user, let the sync finish (a few seconds), and send again only after they confirm that
-attempt once more; never retry silently. In a broadcast the run stops at that recipient like at
+Tell the user and let the sync finish (a few seconds). The failed attempt used up its plan, so
+sending needs a new dry run, a new preview and a new yes; never retry silently. In a broadcast the run stops at that recipient like at
 any failure (`may_have_been_delivered: false`), and the rest is `not_attempted`.
 
 Only one `line watch` can run at a time (a second one fails with "another line watch is already

@@ -19,7 +19,7 @@ import sys
 import time
 import unicodedata
 from collections.abc import Sequence
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -38,12 +38,6 @@ GO_DURATION = re.compile(r"0|(?:\d+(?:\.\d+)?(?:ns|us|µs|ms|s|m|h))+")
 VALUE_FLAGS = frozenset({"text", "file", "image", "reply-to", "mentions", "timeout"})
 BOOL_FLAGS = frozenset({"stdin", "json", "show-ids", "require-e2ee"})
 
-# A chat nobody can recognise must not be approved because of a hiccup: rerun the dry run instead.
-TRANSIENT_KINDS = {"busy", "network", "timeout"}
-# line-cli v0.9.2 prints the same text for a lost connection and for a lookup LINE refuses
-# (internal/session/manager.go:633, :656); only --error-format=json tells them apart.
-UNEXPLAINED = "failed; check your connection and LINE account settings"
-DEADLINE = "LINE command deadline exceeded"
 # `line` cannot be used at all, so a preview would only delay the bad news.
 FATAL_KINDS = {
     "binary_missing",
@@ -399,46 +393,12 @@ def _error(result: runner.LineResult) -> dict[str, Any]:
     return {"kind": "bad_output", "message": "`line` returned no usable answer", "retryable": False}
 
 
-def _run_lookup(line_args: list[str], config: Config) -> runner.LineResult:
-    """One name lookup. A failure whose text hides the cause is asked again with JSON errors, so a
-    network problem is reported as transient. No explanation at all counts as a network problem."""
-    result = runner.run_line(line_args, config=config)
-    error = result.error
-    if error is None or error.kind != "error":
-        return result
-    if DEADLINE in error.message:
-        kind = "timeout"
-    elif UNEXPLAINED in error.message:
-        again = runner.run_line(["--error-format=json", *line_args], config=config)
-        if again.ok:
-            return again
-        detail = again.detail or {}
-        diagnostic = detail.get("diagnostic")
-        diagnostic = diagnostic if isinstance(diagnostic, dict) else {}
-        status = diagnostic.get("http_status")
-        if again.error and again.error.kind in TRANSIENT_KINDS:
-            kind = again.error.kind
-        elif detail.get("code") == "deadline_exceeded":
-            kind = "timeout"
-        elif (
-            not detail
-            or diagnostic.get("kind") in ("transport", "response_read")
-            or (isinstance(status, int) and (status == 429 or status >= 500))
-        ):
-            kind = "network"
-        else:  # LINE answered and refused: asking again would not help
-            return result
-    else:
-        return result
-    return replace(result, error=replace(error, kind=kind, retryable=True))
-
-
-def _lookup_chat(
+def lookup_chat(
     chat_id: str, config: Config
 ) -> tuple[str | None, dict[str, str], dict[str, Any] | None]:
     """``(chat name, member names, error)`` from one read. No name and no error: LINE has none."""
     if chat_id[0] in "uU":
-        result = _run_lookup(["contacts", "--mid", chat_id, "--json"], config)
+        result = runner.run_lookup(["contacts", "--mid", chat_id, "--json"], config=config)
         rows = result.data if isinstance(result.data, list) else []
         row = next((r for r in rows if isinstance(r, dict) and r.get("mid") == chat_id), None)
         if not result.ok or row is None:
@@ -447,7 +407,7 @@ def _lookup_chat(
             return None, {}, None
         name = names.effective_name(row)
         return (name, {chat_id: name}, None) if name else (None, {}, None)
-    result = _run_lookup(["members", chat_id, "--json"], config)
+    result = runner.run_lookup(["members", chat_id, "--json"], config=config)
     data = result.data if isinstance(result.data, dict) else {}
     chat = data.get("chat")
     if not result.ok or not isinstance(chat, dict) or chat.get("id") != chat_id:
@@ -459,7 +419,22 @@ def _lookup_chat(
         if isinstance(r, dict) and isinstance(r.get("mid"), str) and isinstance(r.get("name"), str)
     }
     name = chat.get("name")
-    return (name.strip() or None) if isinstance(name, str) else None, members, None
+    name = (name.strip() or None) if isinstance(name, str) else None
+    others = [r for r in rows if isinstance(r, dict) and not r.get("self")] if rows else []
+    if name is None and chat_id[0] in "rR" and others and not any(r.get("name") for r in others):
+        # A room is named after its members, and `line` hides a failure to read their profiles
+        # (internal/cli/details.go, enrichmentError).
+        return (
+            None,
+            members,
+            {
+                "kind": "names_unavailable",
+                "message": "LINE gave no name for any other member of this room, which also "
+                "happens when that lookup fails",
+                "retryable": True,
+            },
+        )
+    return name, members, None
 
 
 def _lookup_reply(
@@ -492,6 +467,17 @@ def _lookup_reply(
 # ---------------------------------------------------------------- preview
 
 
+# Unicode's default-ignorable characters outside the categories below: drawn as nothing by design.
+IGNORABLE = (
+    (0x034F, 0x034F),
+    (0x17B4, 0x17B5),
+    (0x180B, 0x180F),
+    (0x2065, 0x2065),
+    (0xFE00, 0xFE0F),
+    (0xFFF0, 0xFFF8),
+    (0xE0000, 0xE0FFF),
+)
+SELECTOR_BASES = "#*0123456789\u203c\u2049\u3030"  # besides symbols: keycaps and emoji punctuation
 BLANK = "\u115f\u1160\u3164\uffa0\u2800"  # letters and symbols that are drawn as nothing
 EMOJI_MODIFIERS = "\ufe0f\U0001f3fb\U0001f3fc\U0001f3fd\U0001f3fe\U0001f3ff"
 
@@ -503,21 +489,41 @@ def _emoji(char: str) -> bool:
     return char == "\u2194" or unicodedata.category(char) == "So"
 
 
+def _invisible(char: str) -> bool:
+    if char in "\n\t":
+        return False
+    return (
+        char in BLANK
+        or unicodedata.category(char) in ("Cc", "Cf", "Cn", "Co", "Zl", "Zp")
+        or any(first <= ord(char) <= last for first, last in IGNORABLE)
+    )
+
+
+def _takes_selector(char: str) -> bool:
+    """Whether a text/emoji variation selector right after ``char`` is ordinary writing."""
+    return (
+        bool(char)
+        and char not in BLANK
+        and (char in SELECTOR_BASES or unicodedata.category(char) in ("So", "Sm"))
+    )
+
+
 def _marked(text: str) -> list[tuple[str, bool]]:
-    """Every character, and whether it is invisible or layout-changing.
+    """Every character, and whether it is invisible, layout-changing or without a meaning (not
+    assigned, private use), so no payload can hide behind harmless-looking text.
 
     A zero-width joiner is fine only inside an emoji: after one (a skin tone or variation selector
-    may stand in between) and before the next.
+    may stand in between) and before the next. One variation selector is fine after a symbol.
     """
     out = []
     for index, char in enumerate(text):
         if char == "\u200d":
             before = text[max(0, index - 3) : index].rstrip(EMOJI_MODIFIERS)
             hidden = not (_emoji(before[-1:]) and _emoji(text[index + 1 : index + 2]))
+        elif char in "\ufe0e\ufe0f":
+            hidden = not _takes_selector(text[max(0, index - 1) : index])
         else:
-            hidden = char in BLANK or (
-                char not in "\n\t" and unicodedata.category(char) in ("Cc", "Cf", "Zl", "Zp")
-            )
+            hidden = _invisible(char)
         out.append((char, hidden))
     return out
 
@@ -534,7 +540,7 @@ def visible(text: str, *, one_line: bool = False) -> str:
     )
 
 
-def _text_facts(text: str) -> dict[str, Any]:
+def text_facts(text: str) -> dict[str, Any]:
     hidden: dict[str, int] = {}
     for char in (c for c, is_hidden in _marked(text) if is_hidden):
         hidden[_code(char)] = hidden.get(_code(char), 0) + 1
@@ -561,7 +567,7 @@ def build_preview(request: SendRequest, config: Config) -> Preview:
 
     args = request.args
     warnings: list[str] = []
-    name, members, error = _lookup_chat(args.chat_id, config)
+    name, members, error = lookup_chat(args.chat_id, config)
     kind = error["kind"] if error else ""
     if kind in FATAL_KINDS or kind.startswith("storage_"):
         return Preview(None, warnings, error)
@@ -589,7 +595,8 @@ def build_preview(request: SendRequest, config: Config) -> Preview:
             warnings.append(
                 "LINE did not confirm the chat's name; the name shown is from the local archive"
             )
-        elif kind in TRANSIENT_KINDS:
+        elif kind in runner.TRANSIENT_KINDS:
+            # A chat nobody can recognise must not be approved because of a hiccup.
             return Preview(
                 None,
                 warnings,
@@ -605,6 +612,11 @@ def build_preview(request: SendRequest, config: Config) -> Preview:
         else:
             warnings.append(
                 "the chat's name could not be verified: the user must recognise the full chat ID"
+                + (
+                    "; run the dry run again first, it may work then"
+                    if error and error.get("retryable")
+                    else ""
+                )
             )
 
     known = {**archive.names, **members}
@@ -645,7 +657,7 @@ def build_preview(request: SendRequest, config: Config) -> Preview:
     data = {
         "chat": chat,
         "kind": request.kind,
-        "text": _text_facts(request.text) if request.text is not None else None,
+        "text": text_facts(request.text) if request.text is not None else None,
         "attachment": attachment,
         "reply_to": reply,
         "mentions": mentions,
@@ -653,6 +665,58 @@ def build_preview(request: SendRequest, config: Config) -> Preview:
     }
     data["display"] = render_display(data)
     return Preview(data, warnings)
+
+
+def recipient_name(chat_id: str, config: Config) -> dict[str, Any]:
+    """``{name, name_status, name_source}`` of a recipient given as a bare ID (broadcast.py),
+    plus ``error`` when the lookup failed."""
+    name, _, error = lookup_chat(chat_id, config)
+    out: dict[str, Any] = {
+        "name": name,
+        "name_status": "resolved" if name else "lookup_failed" if error else "not_found",
+        "name_source": "line" if name else None,
+    }
+    if name is None:
+        if error:
+            out["error"] = error
+        archived = _read_archive(chat_id, config, with_messages=False).name
+        if archived:
+            out.update(name=archived, name_source="archive")
+    return out
+
+
+def render_name(name: str | None, status: str, source: str | None) -> str:
+    """A recipient as the human sees it: never an unconfirmed name without saying so."""
+    shown = visible(name, one_line=True) if name else ""
+    if shown and source != "line":
+        shown += " (from local archive)"
+    if status != "resolved":
+        shown = " - ".join(filter(None, [shown, f"NAME NOT VERIFIED ({status})"]))
+    return shown
+
+
+def render_text(facts: dict[str, Any]) -> list[str]:
+    out = []
+    if facts["hidden_characters"]:
+        listed = ", ".join(f"{h['code']} x{h['count']}" for h in facts["hidden_characters"])
+        out.append(f"Hidden:     {listed} (shown below as <U+...>)")
+    out.append(
+        f"Text:       {facts['lines']} line(s), {facts['utf16_units']} UTF-16 units "
+        '(each line is shown after "| ")'
+    )
+    body = facts["content"].rstrip("\n")
+    newlines = len(facts["content"]) - len(body)
+    # The prefix keeps text that looks like the end of the preview from passing for it.
+    shown = [f"| {line}" for line in visible(body).split("\n")]
+    return [*out, "-----", *shown, *["⏎ (trailing newline)"] * newlines, "-----"]
+
+
+def render_attachment(path: object, kind: str, size: int, sha256: str) -> list[str]:
+    return [
+        f"Attachment: {visible(str(path), one_line=True)}",
+        f"Sent as:    {kind}, {size} bytes",
+        f"SHA-256:    {sha256}",
+    ]
 
 
 def render_display(data: dict[str, Any]) -> str:
@@ -664,9 +728,7 @@ def render_display(data: dict[str, Any]) -> str:
         return visible(name, one_line=True) + (" (from local archive)" if source != "line" else "")
 
     chat = data["chat"]
-    to = label(chat["name"], chat["name_source"])
-    if chat["name_status"] != "resolved":
-        to = " - ".join(filter(None, [to, f"NAME NOT VERIFIED ({chat['name_status']})"]))
+    to = render_name(chat["name"], chat["name_status"], chat["name_source"])
     out = [f"To:         {to}", f"Type:       {chat['type']}", f"ID:         {chat['id']}"]
     out.append(
         "Encryption: end-to-end required (nothing is sent without it)"
@@ -689,25 +751,10 @@ def render_display(data: dict[str, Any]) -> str:
         out.append(f"Mentions:   {visible(mention['text'], one_line=True)} -> {who}")
     file = data["attachment"]
     if file:
-        out += [
-            f"Attachment: {visible(file['path'], one_line=True)}",
-            f"Sent as:    {data['kind']}, {file['bytes']} bytes",
-            f"SHA-256:    {file['sha256']}",
-        ]
+        out += render_attachment(file["path"], data["kind"], file["bytes"], file["sha256"])
         if file.get("note"):
             out.append(f"Note:       {file['note']}")
     text = data["text"]
     if text:
-        if text["hidden_characters"]:
-            listed = ", ".join(f"{h['code']} x{h['count']}" for h in text["hidden_characters"])
-            out.append(f"Hidden:     {listed} (shown below as <U+...>)")
-        out.append(
-            f"Text:       {text['lines']} line(s), {text['utf16_units']} UTF-16 units "
-            '(each line is shown after "| ")'
-        )
-        body = text["content"].rstrip("\n")
-        newlines = len(text["content"]) - len(body)
-        # The prefix keeps text that looks like the end of the preview from passing for it.
-        shown = [f"| {line}" for line in visible(body).split("\n")]
-        out += ["-----", *shown, *["⏎ (trailing newline)"] * newlines, "-----"]
+        out += render_text(text)
     return "\n".join(out)

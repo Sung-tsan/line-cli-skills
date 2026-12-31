@@ -560,3 +560,69 @@ def test_staging_failure_sends_nothing(
 def test_empty_file_argument_is_not_silently_dropped(fake_line, recipients, capsys):
     code, out = run(capsys, "--recipients", str(recipients), "--text", "hi", "--file", "")
     assert code == 2 and "empty" in out["error"]["message"] and fake_line.calls() == []
+
+
+# ---------------------------------------------------------------- what the human sees
+
+
+def by_id(tmp_path, *ids):
+    path = tmp_path / "ids.txt"
+    path.write_text("\n".join(ids) + "\n", encoding="utf-8")
+    return str(path)
+
+
+def contact(mid, name):
+    row = {"mid": mid, "effectiveDisplayName": name, "status": "resolved"}
+    return rule(["contacts", "--mid", mid, "--json"], stdout=[row])
+
+
+def test_dry_run_spells_out_hidden_characters(fake_line, tmp_path, capsys):
+    fake_line.scenario([contact(ALICE, "Alice")])
+    attachment = tmp_path / "me\u202enu.pdf"
+    attachment.write_bytes(b"%PDF")
+    text = "hi \u202egnp.exe\u200b"
+    code, out = run(
+        capsys, "--recipients", by_id(tmp_path, ALICE), "--text", text, "--file", str(attachment)
+    )
+    assert code == 0 and out["plan"] and out["text"] == text
+    assert [h["code"] for h in out["hidden_characters"]] == ["U+202E", "U+200B"]
+    assert "| hi <U+202E>gnp.exe<U+200B>\n" in out["display"]
+    assert "me<U+202E>nu.pdf" in out["display"] and "\u202e" not in out["display"]
+    assert len(out["warnings"]) == 2  # the text and the path
+
+
+def test_dry_run_names_recipients_given_as_ids(fake_line, tmp_path, capsys):
+    fake_line.scenario(
+        [
+            contact(ALICE, "Alice"),
+            rule(["members", GROUP, "--json"], exit=1, stderr="line: boom"),
+            contact(BOB, "Bob"),
+        ]
+    )
+    code, out = run(capsys, "--recipients", by_id(tmp_path, ALICE, GROUP, BOB), "--text", "hi")
+    assert code == 0 and out["plan"]  # a full ID still counts as resolved
+    assert [(r["name"], r["name_status"]) for r in out["recipients"]] == [
+        ("Alice", "resolved"),
+        (None, "lookup_failed"),
+        ("Bob", "resolved"),
+    ]
+    assert f"NAME NOT VERIFIED (lookup_failed) {GROUP}" in out["display"]
+    (warning,) = out["warnings"]
+    assert GROUP in warning
+
+
+def test_name_checks_stop_when_line_cannot_be_reached(fake_line, tmp_path, capsys):
+    gone = "line: no saved LINE session; run line login"
+    fake_line.scenario([rule(prefix=["contacts"], exit=1, stderr=gone)])
+    code, out = run(capsys, "--recipients", by_id(tmp_path, ALICE, BOB, CAROL), "--text", "hi")
+    assert code == 0 and [r["name_status"] for r in out["recipients"]] == ["lookup_failed"] * 3
+    assert len(fake_line.calls()) == 1 and len(out["warnings"]) == 3
+
+
+def test_the_approved_run_looks_nobody_up(fake_line, tmp_path, capsys, delays):
+    fake_line.scenario([contact(ALICE, "Alice"), rule(prefix=["send"], stdout=SENT)])
+    args = ["--recipients", by_id(tmp_path, ALICE), "--text", "hi"]
+    _, dry = run(capsys, *args)
+    before = len(fake_line.calls())
+    assert run(capsys, *args, "--yes", "--plan", dry["plan"])[0] == 0
+    assert [c["args"][0] for c in fake_line.calls()[before:]] == ["send"]

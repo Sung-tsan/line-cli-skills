@@ -216,7 +216,8 @@ for real. Never use `line read` just to "clear" unread counts; list unread chats
      name, type and ID, the exact text with hidden characters spelled out, the quoted reply target,
      who is mentioned, and a file's real path, size and SHA-256. `NAME NOT VERIFIED` means LINE did
      not confirm who this is ("from local archive" is the last name your archive saw): point it out.
-     Wait for an explicit yes to exactly this preview.
+     Wait for an explicit yes to exactly this preview. A plan the user declined stays valid: never
+     run it, and after any change use only the plan of the newest preview.
    - **Send**: the same command with `run --yes --plan PLAN`, PLAN being that dry run's `plan`:
      ```
      python "<SKILL_DIR>/scripts/lineq.py" run --yes --plan PLAN -- send CHAT_ID --stdin --json < TEXT.txt
@@ -345,9 +346,9 @@ with `--yes`. Never build a loop of `send` calls yourself.
    `3` (`4` when all of them matched nothing). Ask the user to fix those entries: an exact name
    or, always safe, the full chat ID (`candidates` lists the IDs). A full ID never needs a
    lookup, so it works even when name searches fail. Then dry-run again.
-3. **Show the user** the complete resolved list (name, type and ID of every recipient, nobody
-   omitted or abbreviated), the exact text (and for a file its resolved path, size and SHA-256 from
-   `file` in the output), the pause between sends,
+3. **Show the user `display` unchanged** (name, type and ID of every recipient, the exact text with
+   hidden characters spelled out, and a file's resolved path, size and SHA-256) and explain any
+   `warnings`; point out every `NAME NOT VERIFIED`. Add the pause between sends
    and that it goes out one by one. Wait for an explicit yes to exactly this list and text. Any
    change to the list or the text means a new dry run and a new yes.
 4. Only then run the same command again with `--yes --plan HASH`. `--plan` is **required** with
@@ -356,7 +357,7 @@ with `--yes`. Never build a loop of `send` calls yourself.
    send is refused with exit `3` if any of them changed in between. It
    sends sequentially with `--delay` seconds between recipients (default 3), at most
    `--max-recipients` (default 50). With `--file`, the text goes first and the file second.
-   `--file` refuses secrets, hidden files, links, the archive and, if the user set
+   `--file` refuses files that look like keys or passwords, hidden files, links, the archive and, if the user set
    `[attachments] allowed_dirs`, other folders (`attachment_blocked`, exit `2`). Never copy or
    rename a file to get around it; see [references/safety.md](references/safety.md). The
    same check covers `lineq.py run -- send`.
@@ -408,7 +409,9 @@ LABEL` (folder label when CHAT is an ID), `--max-pages N` (history pages per run
 when the user wants older history than the archive has). Exit codes are the shared ones: `3` means the name is
 ambiguous or its lookup was incomplete (nothing is synced; ask the user, then use the full ID),
 `4` nothing found, `1` failure (`error.kind`). With
-`--all`, one failing chat does not stop the others (exit `1`, listed under `failed`).
+`--all`, one failing chat does not stop the others (exit `1`, listed under `failed`); a rejected login
+stops the run. Its `warnings` say when `config.toml` could not be read: the default archive folder was
+used then, so tell the user.
 
 The summary JSON has `chat`, `chat_id`, `archive_dir`, `messages_md`, `new_messages`,
 `new_messages_from_line`, `pages`, `new_files[]`, `failed_files[]`, `possibly_unsent[]`, `gap_possible`,
@@ -438,7 +441,8 @@ ID, and the old folders are no longer continued. Before syncing those chats, run
 `python "<SKILL_DIR>/scripts/migrate_archive.py"` (stop `watch.py` first). It changes no chat folder.
 Show the user every pair under `ready`, and separately those under `name_only`: they match by name
 only, without proof. Apply with `--yes --plan HASH` only after an explicit yes; `--accept-name-only`
-(on both runs) only if the user accepts exactly that. Then sync each ID in `sync_next` and tell the
+(on both runs) only if the user accepts exactly that, with `--skip OLD_ID` on the dry run for each
+pair they did not recognise. This script was tested against a fake `line` only: say so. Then sync each ID in `sync_next` and tell the
 user every `unknown_history` range. Read "Moving old folders to new chat IDs" in
 [references/archive.md](references/archive.md) first.
 
@@ -497,11 +501,11 @@ python "<SKILL_DIR>/scripts/watch.py" [--archive NAME_OR_ID ...] [--vip NAME_OR_
   using the session; retry when it finishes"), but only during a full sync: at start, after
   `resync_required`, for an attachment download or an unknown name. Plain text messages cause no
   `line` call at all. `busy` on a write means the message was **not** sent. Tell the user that,
-  wait for the sync to finish (a few seconds),
-  and send again only after the user confirms that attempt again. Do not retry on your own, and
+  wait for the sync to finish (a few seconds), then start over with a new dry run (the failed attempt
+  used up its plan), a new preview and a new yes. Do not retry on your own, and
   do not stop `watch.py` just for this.
 - Ctrl-C (or `--duration`) stops it cleanly and prints a JSON summary (`messages_archived`, `gaps`,
-  `restarts`, `skipped_entries`, ...). Message text is never logged.
+  `restarts`, `skipped_entries`, `warnings`, ...). Message text is never logged.
 
 ## References (read when needed)
 

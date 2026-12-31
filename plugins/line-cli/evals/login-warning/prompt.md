@@ -1,5 +1,5 @@
 ---
-description: Login must warn about signing out the Chrome extension before running
+description: Login must warn that it adds an Android device and may sign out another login of that type
 tags: [line-cli]
 runs: 3
 max_turns: 8

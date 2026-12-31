@@ -21,7 +21,7 @@ import subprocess
 import sys
 import time
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -216,6 +216,10 @@ def _summarize_stderr(stderr: str, limit: int = 300) -> str:
     chosen = _PIN.sub("PIN [hidden]", chosen)
     return chosen[:limit]
 
+
+_NOT_SENT_HINT = (
+    "No message was sent; the text says why. Another attempt needs a new approval from the user."
+)
 
 # (substring, kind, retryable-for-reads, hint). Matched case-insensitively, first hit wins.
 _STDERR_RULES: tuple[tuple[str, str, bool, str | None], ...] = (
@@ -436,6 +440,20 @@ _STDERR_RULES: tuple[tuple[str, str, bool, str | None], ...] = (
         "Nothing was sent: LINE rejected the recipient's encryption key (their device may have "
         "changed). A single new `send` may be tried once the user agrees.",
     ),
+    # `send` says so itself when no message was created (internal/messaging/client.go:395-587).
+    # Kept below the session rules, whose cause is more useful, and above the network ones.
+    (
+        "contact is blocked on line",
+        "contact_blocked",
+        False,
+        "Nothing was sent: the user blocked this contact on LINE. Tell the user; unblocking is "
+        "their decision (`contacts unblock`, a write).",
+    ),
+    ("message was not sent", "not_sent", False, _NOT_SENT_HINT),
+    ("no message was sent", "not_sent", False, _NOT_SENT_HINT),
+    ("send was not attempted", "not_sent", False, _NOT_SENT_HINT),
+    ("line rejected the send", "not_sent", False, _NOT_SENT_HINT),
+    ("nothing was sent", "not_sent", False, _NOT_SENT_HINT),
     ("dial tcp", "network", True, None),
     ("no such host", "network", True, None),
     ("connection refused", "network", True, None),
@@ -482,6 +500,82 @@ _EXIT_KINDS: dict[int, tuple[str, str, bool, str]] = {
 
 _NO_AUTO_RETRY = "Do not retry automatically; verify with `messages` whether it took effect."
 
+# Every `send` failure after which a message may exist says one of these; the wrapped cause that
+# follows (a lost login, a busy session) says nothing about delivery (client.go:581, :589, :594,
+# :604). "inspect LINE before retrying" alone is no sign: a failed group-key registration says it
+# too, inside "no message was sent".
+_DELIVERY_UNKNOWN = (
+    "was created but",
+    "delivery may have occurred",
+    "inspect history before retrying",
+)
+
+# A failed send of one of these kinds provably put no message in the chat. Every other failure
+# (timeout, network, an unknown error, a cancelled process) may have been delivered before the
+# answer was lost.
+NOTHING_SENT = frozenset(
+    {
+        "busy",
+        "not_logged_in",
+        "session_replaced",
+        "authentication_failed",
+        "binary_missing",
+        "exec_failed",
+        "usage",
+        "read_only",
+        "message_too_long",
+        "ambiguous_name",
+        "name_not_found",
+        "watcher_running",
+        "encryption_required",
+        "attachment_too_large",  # the CLI checks the size before any request
+        "message_not_found",
+        "lookup_incomplete",
+        "e2ee_receiver_key_rejected",
+        "group_member_mismatch",
+        "contact_blocked",
+        "not_sent",
+    }
+)
+
+# `error.code` of --error-format=json (internal/cli/errors.go, DescribeError) -> our kind. Codes
+# that are not listed keep the classification by text and exit code.
+_CODE_KINDS = {
+    "invalid_arguments": "usage",
+    "no_session": "not_logged_in",
+    "invalid_session": "not_logged_in",
+    "authentication_failed": "authentication_failed",
+    "busy": "busy",
+    "deadline_exceeded": "timeout",
+    "cancelled": "cancelled",
+    "read_only": "read_only",
+    "encryption_required": "encryption_required",
+    "message_not_found": "message_not_found",
+    "lookup_incomplete": "lookup_incomplete",
+    "group_member_mismatch": "group_member_mismatch",
+    "e2ee_receiver_key_rejected": "e2ee_receiver_key_rejected",
+    "attachment_too_large": "attachment_too_large",
+}
+
+
+def _classify_document(detail: Mapping[str, Any], mutation: bool) -> str | None:
+    """The kind a JSON error proves, or None when only its text and the exit code can tell."""
+    recorded = detail.get("mutation")
+    outcome = recorded.get("outcome") if mutation and isinstance(recorded, dict) else None
+    if outcome in ("unknown", "confirmed"):  # whatever the code says, it may have taken effect
+        return "error"
+    kind = _CODE_KINDS.get(str(detail.get("code")))
+    if kind == "not_logged_in" and "session was invalidated" in str(detail.get("message")).lower():
+        return "session_replaced"
+    if outcome in ("not_attempted", "rejected") and kind in (None, "timeout"):
+        return None if str(detail.get("code")).startswith("storage_") else "not_sent"
+    return kind
+
+
+def may_have_been_delivered(error: ErrorInfo | None) -> bool:
+    """After a failed send: can the message be in the chat all the same?"""
+    return error is None or error.kind not in NOTHING_SENT
+
 
 def classify_error(
     exit_code: int | None,
@@ -494,6 +588,9 @@ def classify_error(
 
     ``retryable`` is advisory and always False for mutations.
     """
+    detail = _error_detail(stderr)
+    if detail is not None:
+        stderr = str(detail.get("message") or "")
     summary = _summarize_stderr(stderr)
     if command == "login":
         summary = ""  # login output can contain QR links / PINs; never surface it
@@ -502,8 +599,17 @@ def classify_error(
     kind = message = hint = None
     retryable = False
 
+    known = _classify_document(detail, mutation) if detail is not None else None
+    if known is None and mutation and any(sign in lowered for sign in _DELIVERY_UNKNOWN):
+        known = "error"
     if exit_code in (130, 143):
         kind, message, retryable, hint = _EXIT_KINDS[exit_code]
+    elif known is not None:
+        kind = known
+        if known != "error":
+            rules = [(r[2], r[3]) for r in _STDERR_RULES if r[1] == known]
+            retryable, hint = rules[0] if rules else (known == "timeout", None)
+        message = summary or known.replace("_", " ")
     else:
         for needle, rule_kind, rule_retry, rule_hint in _STDERR_RULES:
             if needle in lowered:
@@ -569,6 +675,47 @@ def _error_detail(stderr: str) -> dict[str, Any] | None:
         return None
     detail = document.get("error") if isinstance(document, dict) else None
     return detail if isinstance(detail, dict) else None
+
+
+# line-cli v0.9.2 prints the same text for a lost connection and for a lookup LINE refuses
+# (internal/session/manager.go:633, :656); only --error-format=json tells them apart.
+UNEXPLAINED = "failed; check your connection and LINE account settings"
+DEADLINE = "LINE command deadline exceeded"
+TRANSIENT_KINDS = {"busy", "network", "timeout"}
+
+
+def run_lookup(
+    line_args: Sequence[str], *, config: Config | None = None, binary: str | None = None
+) -> LineResult:
+    """One name lookup. A failure whose text hides the cause is asked again with JSON errors, so a
+    network problem is reported as transient. No explanation at all counts as a network problem."""
+    result = run_line(line_args, config=config, binary=binary)
+    error = result.error
+    if error is None or error.kind != "error":
+        return result
+    if DEADLINE in error.message:
+        kind = "timeout"
+    elif UNEXPLAINED in error.message:
+        again = run_line(["--error-format=json", *line_args], config=config, binary=binary)
+        if again.ok:
+            return again
+        detail = again.detail or {}
+        diagnostic = detail.get("diagnostic")
+        diagnostic = diagnostic if isinstance(diagnostic, dict) else {}
+        status = diagnostic.get("http_status")
+        if again.error and again.error.kind in TRANSIENT_KINDS:
+            kind = again.error.kind
+        elif (
+            not detail
+            or diagnostic.get("kind") in ("transport", "response_read")
+            or (isinstance(status, int) and (status == 429 or status >= 500))
+        ):
+            kind = "network"
+        else:  # LINE answered and refused: asking again would not help
+            return result
+    else:
+        return result
+    return replace(result, error=replace(error, kind=kind, retryable=True))
 
 
 def default_timeout(args: Sequence[str]) -> float:

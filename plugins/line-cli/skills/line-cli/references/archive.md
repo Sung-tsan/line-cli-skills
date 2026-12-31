@@ -139,15 +139,20 @@ A re-bound archive holds both kinds of sender ID. Two rules keep it readable:
 ## Moving old folders to new chat IDs: migrate_archive.py
 
 ```
-migrate_archive.py [--map OLD_ID=NEW_ID ...] [--accept-name-only]     # dry run
+migrate_archive.py [--map OLD_ID=NEW_ID ...] [--skip OLD_ID ...] [--accept-name-only]     # dry run
 migrate_archive.py --yes --plan HASH [--accept-name-only]             # apply exactly that plan
 both: [--max-pages N] [--delay SECONDS] [--json]
 ```
 
+**Tested against a fake `line` only, never on a real account.** Keep the backups until the user has
+looked at the result.
+
 Run it after the new login and, if possible, before the first sync of the affected chats. It only
 reads from LINE (`doctor`, `whoami`, `chats`, `contacts`, `messages`) and never sends anything. It
 refuses to run while `line watch` runs (exit `3`): stop `watch.py` first, also when it is only waiting
-to restart, and do not run `sync.py` at the same moment.
+to restart, and do not run `sync.py` at the same moment. It also refuses (`config_invalid`, exit `2`)
+when `config.toml` cannot be read or seems to misspell `archive_root`: it would work on the default
+folder instead of the user's archive. Other settings it could not use are listed in `warnings`.
 
 **Dry run.** Every folder whose chat ID is missing from LINE's complete chat list is an orphan. Only
 `_line_emoji` and `_id_migration` are skipped; other names that start with `_` can be chats. The chat's
@@ -158,19 +163,25 @@ in `_id_migration/`. The output lists each orphan once:
 | Group | Meaning |
 |---|---|
 | `ready` | Will be applied with this `plan`. `evidence` is `proven`, or `name_only` with `--accept-name-only` |
-| `name_only` | Name and type match, but no shared message was possible. `reason`: `no_history_served`, `served_history_starts_after_archive` or `archive_has_no_dated_message`. Not applied without the flag |
-| `needs_user` | `ambiguous`, `inexact`, `incomplete` (try again later), `no_name`, `type_mismatch`, `duplicate_source`, `duplicate_target`, `target_taken`, `contradiction`, `not_reached` (raise `--max-pages`), `unproven_map`, `unreadable_lines` |
-| `not_found` | A complete lookup found no such chat: probably left. The folder stays readable as it is |
+| `name_only` | Name and type match, but no shared message was possible. `reason`: `no_history_served`, `served_history_starts_after_archive`, `archive_has_no_dated_message` or `shares_messages_with_a_name_only_archive`. Not applied without the flag |
+| `needs_user` | `ambiguous`, `inexact`, `incomplete` (try again later), `no_name`, `type_mismatch`, `duplicate_source`, `duplicate_target`, `target_taken`, `contradiction`, `doubtful_match`, `not_reached` (raise `--max-pages`), `unproven_map`, `unreadable_lines` |
+| `not_found` | A complete lookup found no such chat, or the folder was saved under the account ID that is signed in now, so its chat ID never changed and a same-named chat is another one. Probably left; the folder stays readable as it is |
+| `skipped` | Left out with `--skip` |
 | `failed` | LINE or the folder could not be read (`lookup_error`, `read_failed`, `unreadable`) |
 
-- `proven`: at least one archived message ID with the same `created_time` is in the served history. A
+- `proven`: at least one archived message ID with the same `created_time` is in the served history, or
+  in the folder a sync already made for the new ID (unless that folder was itself bound by name only). A
   sync that ends with `gap_possible: false` is **not** such proof.
 - `contradiction`, never applied, whatever flags are given: a message ID that is in the archive with
   another `created_time`, or with another readable text (SHA-256 of content type and text; senders and
   copies that could not be decrypted are ignored); or served history that reaches back into the
   archived period without one shared message.
+- `doubtful_match`, not covered by `--accept-name-only`: LINE serves messages from more than 10
+  minutes before the last sync that this archive lacks, though that sync should have saved them.
+  Closer to the sync it is only a warning, because this computer's clock may differ from LINE's.
 - A new channel may serve only the last days of a chat, or nothing for a quiet one, so `name_only` is
-  common. A same-named different chat cannot be excluded then: the user has to recognise the pair.
+  common. A same-named different chat cannot be excluded then: the user has to recognise the pair. `--skip OLD_ID` (dry run only, repeatable) leaves out the pairs the
+  user did not recognise, so that `--accept-name-only` covers only the others.
 - `--map OLD_ID=NEW_ID` (dry run only, repeatable) gives the chat when the name is missing, changed or
   ambiguous, or picks one of several folders with the same name (`duplicate_target`; the others stay
   blocked). It replaces the name lookup only: such a row must still be `proven`.
@@ -185,10 +196,12 @@ in `_id_migration/`. The output lists each orphan once:
   them, `config.toml` is never edited).
 
 **Apply.** First everything is compared with the plan: if a folder changed, nothing is applied (exit
-`3`). Then, folder by folder, the evidence is read again, a backup is made, and the folder is renamed
+`3`). Then, folder by folder, the evidence is read again (a `name_only` folder whose `reason` or warnings
+changed since the dry run is `unproven`: the user accepted another situation), a backup is made, the
+folders are compared with the plan once more, and the folder is renamed
 to `<name>__<new id>`, or merged into the folder a sync already created for the new ID (same lossless
 merge as above). `state.json` gets the new `chat_id`, the current `self_mid` (the old one moves to
-`former_self_mids`), the hole as an entry in `gaps`, and `id_migrations` (`old_id`, `evidence`,
+`former_self_mids`), the name (not one taken from the folder name), the hole as an entry in `gaps`, and `id_migrations` (`old_id`, `evidence`,
 `unknown_history`, `plan`, `migrated_at`). Messages keep their old sender IDs. `messages.md` shows the
 hole as a gap marker once the message at `to` is archived; a hole with `to: null` is never shown
 there, so telling the user now is the only notice. The evidence is read with at least the
@@ -208,7 +221,8 @@ there, so telling the user now is the only notice. The evidence is read with at 
 
 `_id_migration/` (mode 0700, JSON files 0600; private like the archive) holds `plan-<HASH>.json`, the
 journal `run-<HASH>.json`, `id_map.json` (old to new chat IDs with their evidence) and
-`backup-<HASH>/` (`state.json` for a rename, both complete folders for a merge). Nothing there is
+`backup-<HASH>/` (`state.json` for a rename, plus `messages.jsonl` when it has unreadable lines, because the next
+sync drops those; both complete folders for a merge). Nothing there is
 deleted automatically; the user may delete the backups once satisfied. There is no undo command.
 
 Exit codes: `0` dry run: only `ready` or `not_found` folders, or none; apply: all done. `1` LINE or
@@ -278,10 +292,12 @@ Other tools may build on the archive. These parts are stable:
    removed. Changes are additive only; anything else is marked **BREAKING** in `CHANGELOG.md`.
 2. **Chat folders** are `<name>__<chat_id>` (or just `<chat_id>` when the name is unknown) and hold
    `messages.jsonl`; attachments are `files/<YYYYMMDD-HHMMSS>_<message_id>.<ext>`.
-3. **Other entries in `archive_root` are not chats.** Directories that are not chats always start with
-   `_` (`_line_emoji/`, `_id_migration/`) and never end with `__<chat_id>`; files live at the root (for
+3. **Other entries in `archive_root` are not chats.** The directories that are not chats are
+   `_line_emoji/` and `_id_migration/`; any later one will also start with `_` and never end with
+   `__<chat_id>`. Files live at the root (for
    example `contacts.json`, the name cache: `{"schema": 1, "names": {"<mid>": {"name": "...", "ts": ms}}}`).
-   Skip every directory whose name starts with `_`.
+   Skip a directory unless its name is a chat ID or ends with `__<chat_id>`. Do not skip every name
+   that starts with `_`: a chat's own name can start that way (`_Family__<chat_id>`).
 4. **Read `messages.jsonl`, not `messages.md`.** `messages.md` is for people and its line format may
    change. Integrations should use `messages.jsonl` (`reply_to`, `reactions`, `created_time`, ...) and
    `contacts.json` for names.

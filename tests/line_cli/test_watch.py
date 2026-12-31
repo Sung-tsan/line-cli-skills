@@ -59,6 +59,12 @@ class FakeSyncer:
     def __init__(self, fail=None):
         self.calls: list[str] = []
         self.fail = fail or {}
+        self.live_mid: str | None = None
+        self.asked = 0
+
+    def self_mid(self):
+        self.asked += 1
+        return self.live_mid
 
     def sync_chat(self, chat_id, name_hint=None):
         self.calls.append(chat_id)
@@ -95,7 +101,7 @@ def make_loop(archive_root, *, syncer=None, vip=None, notifier=None, clock=None,
         archiver=watch.Archiver(config.archive_root),
         vip=vip or {},
         notifier=notifier,
-        self_mid=ME,
+        self_mid=kw.pop("self_mid", ME),
         initial_sync=kw.pop("initial_sync", False),
         archive_all=kw.pop("archive_all", True),  # mechanics tests; privacy tests turn it off
         download_types=kw.pop("download_types", ("image", "video", "audio", "file")),
@@ -124,7 +130,8 @@ def test_plan_restart_backs_off_exponentially_up_to_the_cap():
 def test_plan_restart_resets_after_a_stable_run_and_stops_on_fatal_errors():
     assert watch.plan_restart("error", watch.STABLE_AFTER, 64.0).delay == watch.BACKOFF_START
     assert watch.plan_restart(None, 5.0, 8.0).delay == 8.0  # a clean exit is restarted too
-    for kind in ("watcher_running", "not_logged_in", "binary_missing", "storage_invalid"):
+    for kind in ("watcher_running", "not_logged_in", "binary_missing", "storage_invalid",
+                 "authentication_failed"):  # fmt: skip
         assert watch.plan_restart(kind, 1.0, 2.0).fatal
 
 
@@ -155,6 +162,15 @@ def test_archived_chat_ids_reads_every_folder_layout(archive_root):
         (archive_root / name).mkdir(parents=True)
     (archive_root / "contacts.json").write_text("{}", encoding="utf-8")
     assert sorted(watch.archived_chat_ids(archive_root)) == sorted([CHAT, OTHER, "U" + "A" * 43])
+
+
+def test_a_chat_whose_folder_starts_with_an_underscore_is_archived(archive_root):
+    folder = archive_root / store.folder_name(CHAT, "*Team*")
+    assert folder.name.startswith("_")
+    folder.mkdir(parents=True)
+    for name in ("_line_emoji", "_id_migration"):
+        (archive_root / name).mkdir()
+    assert watch.archived_chat_ids(archive_root) == [CHAT]
 
 
 def test_parse_event_ignores_garbage():
@@ -1059,3 +1075,41 @@ def test_local_render_labels_old_and_new_own_messages_as_me(archive_root, fake_l
         assert "**Me**: old mine" in md and "**Me**: new mine" in md and "**Alice**: hers" in md
     state = store.read_state(folder / "state.json", CHAT)
     assert state["self_mid"] == ME and state["former_self_mids"] == [BOB]
+
+
+def test_an_unknown_own_id_is_asked_for_again_and_fixes_old_renders(archive_root):
+    """R2: `whoami` failed at start, so the new own ID was rendered as somebody else."""
+    folder = named_chat(archive_root, sender=ME, name="Owner")
+    state = {**store.new_state(CHAT), "name": "Family", "self_mid": BOB}
+    store.write_json(folder / "state.json", state)
+    loop = make_loop(archive_root, archive_all=False, settle=0.0, self_mid=None)
+
+    def rendered():
+        loop.flush()
+        return (folder / "messages.md").read_text(encoding="utf-8")
+
+    loop.handle_event(event(msg(1, 4, "new mine", ME)))
+    assert "**Me**: new mine" not in rendered() and loop.test_syncer.asked == 1
+    loop.handle_event(event(msg(2, 5, "more", ME)))
+    rendered()
+    assert loop.test_syncer.asked == 1  # not at every flush
+    loop.test_syncer.live_mid = ME
+    loop.test_clock.sleep(watch.NAME_RETRY)
+    assert loop.flush_due()  # without waiting for another message
+    assert "**Me**: new mine" in rendered() and loop.self_mid == ME
+    assert not loop.pending() and not loop.flush_due()
+
+
+def test_main_reports_settings_it_could_not_use(fake_line, archive_root, capsys):
+    path = config_path()
+    path.parent.mkdir(parents=True)
+    fake_line.scenario(watch_rules(exit=1, stderr=WATCHER_RUNNING))
+    for text, needle in (
+        ('archive_rot = "/x"\n', "unknown key `archive_rot`"),
+        ("not toml [", "not valid TOML"),
+    ):
+        path.write_text(text, encoding="utf-8")
+        watch.main(["--no-initial-sync"])
+        streams = capsys.readouterr()
+        (warning,) = json.loads(streams.out)["warnings"]
+        assert needle in warning and needle in streams.err

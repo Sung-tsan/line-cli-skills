@@ -112,6 +112,7 @@ class Config:
     attachment_allowed_dirs: tuple[Path, ...] | None = None  # None: any folder; (): none
     attachments_error: str | None = None  # set: no attachment may be sent
     config_archive_root: Path | None = None  # `archive_root` as written, even if overridden
+    archive_root_typo: str | None = None  # an ignored key that was probably meant as archive_root
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -176,6 +177,19 @@ def _misplaced_attachments(raw: Mapping[str, Any]) -> str | None:
             return key
         if key != "attachments" and isinstance(value, dict) and "allowed_dirs" in value:
             return f"{key}.allowed_dirs"
+    return None
+
+
+def _misplaced_archive_root(raw: Mapping[str, Any]) -> str | None:
+    """A key that was probably meant as the top-level `archive_root`. Ignoring it silently means
+    working on the default folder instead of the user's archive."""
+    for key, value in sorted(raw.items()):
+        if key not in KNOWN_KEYS and difflib.get_close_matches(
+            key.casefold(), ("archive_root",), cutoff=0.7
+        ):
+            return key
+        if isinstance(value, dict) and "archive_root" in value:
+            return f"{key}.archive_root"
     return None
 
 
@@ -295,6 +309,7 @@ def load_config(env: Mapping[str, str] | None = None, os_name: str | None = None
         attachment_allowed_dirs=allowed_dirs,
         attachments_error=attachments_error,
         config_archive_root=_expand(cfg_archive, cfg_path.parent) if cfg_archive else None,
+        archive_root_typo=_misplaced_archive_root(raw) if source == "default" else None,
     )
 
 

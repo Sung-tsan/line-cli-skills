@@ -15,8 +15,12 @@ import fnmatch
 import hashlib
 import os
 import re
+import shutil
+import signal
 import stat
 import tempfile
+import threading
+import time
 import unicodedata
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
@@ -43,7 +47,9 @@ SENSITIVE_NAMES = (
     "service-account*.json", "*accesskeys.csv", "secrets.json", "secrets.yaml", "secrets.yml",
     "secrets.toml", "token.json", "session.enc", "session.dpapi", "native-paths.json",
     "wallet.dat", "key4.db", "logins.json", "cookies", "cookies.sqlite", "login data", "_netrc",
-    "shadow",
+    "shadow", "passwd", "htpasswd", "password.txt", "*passwords.txt", "passwords", "passwords.*",
+    "*password*.csv", "*.1pux", "bitwarden_export*", "lastpass*.csv", "*recovery[-_ ]codes*",
+    "*backup[-_ ]codes*",
 )  # fmt: skip
 # Searched in the whole file: a key can follow a certificate chain, and age-keygen writes comment
 # lines first. The label length is bounded so that a crafted file cannot make the search slow.
@@ -58,7 +64,7 @@ _MESSAGES = {
     "hardlink": "the file has more than one name (hard link)",
     "hidden_path": "the file is hidden or inside a hidden folder",
     "sensitive_location": "the file is in a system or application-data location",
-    "sensitive_name": "the file name looks like a key, password or session store",
+    "sensitive_name": "the file name looks like a key, password or session file",
     "private_key": "the file contains a private key",
     "line_data": "the file belongs to this skill's archive or settings, or to the `line` CLI",
     "outside_allowed_dirs": "the file is not inside a folder listed in attachments.allowed_dirs",
@@ -349,6 +355,43 @@ def _read(resolved: Path, not_a_file: str) -> bytes:
     return data
 
 
+STAGING_PREFIX = "line-skill-send-"
+STALE_AFTER = 24 * 3600  # seconds; no send takes that long
+
+
+def _remove_stale_copies() -> None:
+    """Delete copies left behind by a run that was killed outright (SIGKILL, power loss)."""
+    try:
+        with os.scandir(tempfile.gettempdir()) as entries:
+            for entry in entries:
+                if (
+                    entry.name.startswith(STAGING_PREFIX)
+                    and entry.is_dir(follow_symlinks=False)
+                    and time.time() - entry.stat(follow_symlinks=False).st_mtime > STALE_AFTER
+                ):
+                    shutil.rmtree(entry.path, ignore_errors=True)
+    except OSError:
+        pass  # housekeeping only; it must never stop a send
+
+
+@contextmanager
+def _terminate_cleanly() -> Iterator[None]:
+    """Let SIGTERM (e.g. an agent's time limit) unwind the stack, so the copy is removed."""
+
+    def stop(signum: int, _frame: object) -> None:
+        raise SystemExit(128 + signum)
+
+    main = threading.current_thread() is threading.main_thread()
+    if not main or signal.getsignal(signal.SIGTERM) != signal.SIG_DFL:
+        yield
+        return
+    signal.signal(signal.SIGTERM, stop)
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGTERM, signal.SIG_DFL)
+
+
 @contextmanager
 def staged(attachment: Attachment) -> Iterator[Path]:
     """A private copy of the inspected bytes under the same file name, removed afterwards."""
@@ -359,11 +402,12 @@ def staged(attachment: Attachment) -> Iterator[Path]:
             kind="attachment_staging_failed",
         )
 
+    _remove_stale_copies()
     try:
-        folder = tempfile.TemporaryDirectory(prefix="line-skill-send-", ignore_cleanup_errors=True)
+        folder = tempfile.TemporaryDirectory(prefix=STAGING_PREFIX, ignore_cleanup_errors=True)
     except OSError as exc:
         raise failed(exc) from exc
-    with folder:
+    with _terminate_cleanly(), folder:
         copy = Path(folder.name) / attachment.name
         try:
             flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)

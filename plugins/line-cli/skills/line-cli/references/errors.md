@@ -72,8 +72,9 @@ Procedure:
 4. If it is there (or the effect is already visible), report success. Do not resend.
 5. If it is absent, ask the user before any retry. Only retry on explicit confirmation. For `send`
    that means a new dry run, a new preview and a new yes: the failed attempt used up its plan
-   (`plan_used`). `lineq.py` reports `may_have_been_delivered: false` when the error proves that
-   nothing went out.
+   (`plan_used`). `lineq.py` and `broadcast.py` report `may_have_been_delivered: false` when the
+   error proves that nothing went out, by the same rules. Wording such as `delivery may have
+   occurred` or `inspect history` always means `true`, whatever cause is named beside it.
 
 After a `file upload did not return success` error, the message may exist without its file. Check the
 message list and inform the user. Do not resend the file as a new message until the user confirms.
@@ -136,7 +137,8 @@ From `lineq.py run -- send` itself (nothing was sent in any of these cases):
 | `plan_mismatch` | 3 | The chat, content or an option differs from the dry run (often a final newline). New dry run, new preview, new yes. |
 | `plan_used` | 3 | This plan already had its one attempt, which may have been delivered. Follow "Lost response"; another send needs a new dry run and a new yes. |
 | `plan_not_recorded` | 1 | The used-plan marker could not be written (disk full, folder not writable), so the send was refused. Fix that, then start with a new dry run. |
-| `chat_name_unavailable` | 1 | The name lookup failed for the moment (`cause`: `busy`, `network` or `timeout`) and the archive has no name for the chat, so no plan was issued. Run the dry run again shortly. The generic `LINE request failed; check your connection ...` counts only when `--error-format=json` blames the connection or explains nothing; a lookup LINE refuses gives a plan with `NAME NOT VERIFIED` instead (safety.md). |
+| `attachment_staging_failed`, `attachment_blocked` | 1, 2 | See "Input and options" above. |
+| `chat_name_unavailable` | 1 | The name lookup failed for the moment (`cause`: `busy`, `network` or `timeout`) and the archive has no name for the chat, so no plan was issued. Run the dry run again shortly. The generic `LINE request failed; check your connection ...` counts only when `--error-format=json` blames the connection or explains nothing; a lookup LINE refuses, and a legacy room in which LINE names no member, gives a plan with `NAME NOT VERIFIED` instead (safety.md). |
 | `usage` | 2 | `--yes` without `--plan`, a name instead of a full chat ID, an unknown or repeated option, empty or invalid text, wrong mentions. The message says which. |
 
 From `line`:
@@ -146,11 +148,11 @@ From `line`:
 | `This chat doesn't support end-to-end encryption for this message/file. Nothing was sent. This send requires E2EE. ...` (`encryption_required`) | 1 | Nothing was sent: the skill passed `--require-e2ee` and LINE reports no E2EE for this chat (text and files are checked separately). Tell the user that LINE could read the message if it goes out without E2EE; only after an explicit yes to exactly that, start over with `lineq.py run --allow-non-e2ee -- send ...` (`broadcast.py --allow-non-e2ee` for a broadcast): a new dry run, a new preview and plan, and a yes to that preview. The old plan does not cover it. |
 | `LINE expects an encrypted image in this chat, but reports no Letter Sealing key for it. Nothing was sent.` (v0.9.2+, `encryption_required`) | 1 | Nothing was sent. `--allow-non-e2ee` does not help. Offer to send the picture with `--file`, after a new approval. |
 | `encrypted_image_unavailable` (v0.9.0 and earlier) | 1 | Encrypted `send --image` was disabled upstream. Nothing was sent. Use `--file` instead. |
-| `contact is blocked on LINE; unblock them on your phone before sending` | 1 | Nothing was sent. The user must unblock on the phone. |
-| `could not verify blocked contacts; message was not sent` | 1 | Nothing was sent. Treat as a read failure; ask before retrying the send. |
-| `could not prepare encrypted message; nothing was sent; check chat membership and Letter Sealing keys` | 1 | Nothing was sent. Tell the user about the key or membership problem. |
+| `contact is blocked on LINE; unblock them on your phone before sending` | 1 | Kind `contact_blocked`. Nothing was sent. The user must unblock on the phone. |
+| `could not verify blocked contacts; message was not sent` | 1 | Kind `not_sent`. Nothing was sent. Treat as a read failure; ask before retrying the send. |
+| `could not prepare encrypted message; nothing was sent; check chat membership and Letter Sealing keys` | 1 | Kind `not_sent`. Nothing was sent. Tell the user about the key or membership problem. |
 | `could not prepare encrypted attachment; no message was sent, but an uploaded file may remain; ...` | 1 | Probably no message. An upload may remain on LINE's storage. Report it. |
-| `encryption returned invalid chunks; nothing was sent` | 1 | Nothing was sent. Report. |
+| `encryption returned invalid chunks; nothing was sent` | 1 | Kind `not_sent`. Nothing was sent. Report. |
 | `send did not return success; delivery may have occurred; inspect history before retrying: ...` | 1 | Ambiguous. Follow the lost-response procedure. |
 | `send returned no message ID; delivery may have occurred; inspect history before retrying` | 1 | Ambiguous. Follow the lost-response procedure. |
 | `message <id> was created but file upload did not return success; inspect LINE before retrying: ...` | 1 | The message exists but its file may be missing. Do not resend without confirmation. |

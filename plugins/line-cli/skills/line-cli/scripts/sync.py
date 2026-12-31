@@ -48,6 +48,7 @@ DEFAULT_MAX_PAGES = 10  # pages one sync reads at most (1000 messages)
 SYSTEMIC = {
     "not_logged_in",
     "session_replaced",
+    "authentication_failed",
     "storage_invalid",
     "storage_unavailable",
     "storage_uncertain",
@@ -94,7 +95,7 @@ class Syncer:
     binary: str | None = None
     _cache: dict[str, dict[str, Any]] | None = None
     _self_mid: str | None = None
-    _self_checked: bool = False
+    self_error: str | None = None  # why the last `whoami` gave no answer
     _active_names: dict[str, str] | None = None
     _notes: list[str] = field(default_factory=list)
 
@@ -106,12 +107,15 @@ class Syncer:
         return {"kind": "error", "message": "line failed", "retryable": False}
 
     def self_mid(self) -> str | None:
-        if not self._self_checked:
-            self._self_checked = True
+        """The MID of the logged-in account. Only an answer is remembered, never a failure."""
+        if self._self_mid is None:
             result = runner.run_line(["whoami", "--json"], config=self.config, binary=self.binary)
             data = result.data if result.ok else None
             if isinstance(data, dict) and isinstance(data.get("mid"), str):
                 self._self_mid = data["mid"]
+                self.self_error = None
+            else:
+                self.self_error = result.error.kind if result.error else "bad_output"
         return self._self_mid
 
     def active_name(self, chat_id: str) -> str | None:
@@ -393,11 +397,17 @@ class Syncer:
 
         # --- state, names cache, messages.md
         newest = max(records, key=_time, default=None)
-        store.note_self_mid(state, self.self_mid())
+        live_mid = self.self_mid()
+        if live_mid is None:
+            warnings.append(
+                f"could not check which account is logged in ({self.self_error}), so your own "
+                'messages may not be labelled "Me"; the next successful sync corrects that'
+            )
+        store.note_self_mid(state, live_mid)
         state.update(
             {
                 "name": chat_name,
-                "self_mid": self.self_mid() or state.get("self_mid"),
+                "self_mid": live_mid or state.get("self_mid"),
                 "last_sync_at": now_iso,
                 "newest_message_id": newest["id"] if newest else None,
                 "newest_created_time": _time(newest) if newest else None,
@@ -665,9 +675,12 @@ def main(argv: list[str] | None = None) -> int:
         runner.emit(summary)
         return EXIT_OK
 
+    # The fallback settings may point at another archive than the user's: never leave that out.
+    problems = [config_error] if config_error else []
     listing = runner.run_line(["chats", "--json"], config=config)
     if not listing.ok or not isinstance(listing.data, list):
-        runner.emit({"all": True, "error": syncer._error_from(listing), "chats": [], "failed": []})
+        error = syncer._error_from(listing)
+        runner.emit({"all": True, "error": error, "chats": [], "failed": [], "warnings": problems})
         return EXIT_FAIL
     chat_ids = [
         row["id"]
@@ -694,7 +707,15 @@ def main(argv: list[str] | None = None) -> int:
                 }
             )
             runner.log(f"warning: {chat_id}: {exc}")
-    runner.emit({"all": True, "chats": done, "failed": failed, "total": len(chat_ids)})
+    runner.emit(
+        {
+            "all": True,
+            "chats": done,
+            "failed": failed,
+            "total": len(chat_ids),
+            "warnings": problems,
+        }
+    )
     return EXIT_FAIL if failed else EXIT_OK
 
 

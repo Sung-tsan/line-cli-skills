@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+
 from linecore import chatlist
 
 from .helpers import GID, UID, load_script, resp, rule
@@ -10,6 +12,12 @@ from .sync_helpers import ALICE, base_rules, messages_rule, msg, run_sync
 lineq = load_script("lineq")
 
 ROOM = "R" + "7" * 43
+# the same failure asked again with --error-format=json: LINE answered and refused
+SEARCH_REFUSED = rule(
+    prefix=["--error-format=json"],
+    exit=1,
+    stderr=json.dumps({"error": {"code": "remote_failed", "diagnostic": {"http_status": 400}}}),
+)
 SEARCH_FAILS = resp(
     1, "", "line: LINE request failed; check your connection and LINE account settings"
 )
@@ -93,6 +101,7 @@ def test_resolve_falls_back_to_active_listing_when_search_fails(fake_line):
     fake_line.scenario(
         [
             rule(["chats", "--search", "team", "--json"], responses=[SEARCH_FAILS]),
+            SEARCH_REFUSED,
             rule(["contacts", "--search", "team", "--json"], stdout=[]),
             rule(
                 ["chats", "--limit", "0", "--show-ids"],
@@ -111,6 +120,7 @@ def test_resolve_fallback_exact_match_is_incomplete(fake_line):
     fake_line.scenario(
         [
             rule(["chats", "--search", "Team Alpha", "--json"], responses=[SEARCH_FAILS]),
+            SEARCH_REFUSED,
             rule(["contacts", "--search", "Team Alpha", "--json"], stdout=[]),
             rule(
                 ["chats", "--limit", "0", "--show-ids"],
@@ -128,6 +138,7 @@ def test_resolve_fallback_nothing_found_is_incomplete(fake_line):
     fake_line.scenario(
         [
             rule(["chats", "--search", "nope", "--json"], responses=[SEARCH_FAILS]),
+            SEARCH_REFUSED,
             rule(["contacts", "--search", "nope", "--json"], stdout=[]),
             rule(["chats", "--limit", "0", "--show-ids"], stdout=listing(("Group", "A", GID))),
         ]

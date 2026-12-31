@@ -89,6 +89,7 @@ FATAL_KINDS = {
     "watcher_running",
     "not_logged_in",
     "session_replaced",
+    "authentication_failed",
     "binary_missing",
     "exec_failed",
     "storage_invalid",
@@ -171,14 +172,18 @@ def preview(record: dict[str, Any], limit: int = PREVIEW_CHARS) -> str:
 
 
 def archived_chat_ids(root: Path) -> list[str]:
-    """Chat IDs of the chat folders in the archive (non-chat entries start with `_`)."""
+    """Chat IDs of the chat folders in the archive.
+
+    Other entries (`_line_emoji`, `_id_migration`) have no chat ID in their name. A leading `_`
+    says nothing: a chat called "*Team*" is stored as `_Team___<id>`.
+    """
     try:
         entries = sorted(root.iterdir())
     except OSError:
         return []
     found: list[str] = []
     for entry in entries:
-        if not entry.is_dir() or entry.name.startswith("_"):
+        if not entry.is_dir():
             continue
         parsed = store.parse_folder(entry.name)
         if parsed and parsed[0] not in found:
@@ -504,7 +509,9 @@ class WatchLoop:
         self._names: dict[str, tuple[str, float]] = {}  # sender MID -> (name, looked up at)
         self._sync_tried: set[str] = set()  # senders / chats a full sync was already asked for
         self.notifier = notifier
-        self.self_mid = self_mid
+        self.self_mid = self_mid  # None: unknown so far, asked again by _learn_self_mid()
+        self._ask_self_at = float("-inf")
+        self._unlabelled: set[str] = set()  # chats rendered while self_mid was unknown
         self.settle, self.max_hold = settle, max_hold
         self.clock, self.wall_ms, self.emit = clock, wall_ms, emit
         self.stats = Stats()
@@ -684,7 +691,21 @@ class WatchLoop:
     def pending(self) -> bool:
         return bool(self.dirty) or self.dirty_all or bool(self.render_only)
 
+    def _ask_self_due(self) -> bool:
+        return self.self_mid is None and self.clock() >= self._ask_self_at
+
+    def _learn_self_mid(self) -> None:
+        """Ask again who is logged in, at most every NAME_RETRY seconds. Once known, chats that
+        were rendered without the answer are rendered again, so own messages read "Me"."""
+        self._ask_self_at = self.clock() + NAME_RETRY
+        self.self_mid = self.make_syncer().self_mid()
+        if self.self_mid:
+            self.render_only |= self._unlabelled
+            self._unlabelled.clear()
+
     def flush_due(self) -> bool:
+        if self._unlabelled and self._ask_self_due():
+            return True
         if not self.pending():
             return False
         now = self.clock()
@@ -702,6 +723,8 @@ class WatchLoop:
         chats with attachments to download, an unknown sender or name, after `resync_required` and
         at start.
         """
+        if self._ask_self_due():
+            self._learn_self_mid()
         chats = list(self.dirty)
         if self.dirty_all:
             chats += [c for c in self.archived_targets() if c not in chats]
@@ -717,6 +740,8 @@ class WatchLoop:
                 done = False
             if done:
                 self.stats.local_renders += 1
+                if self.self_mid is None:
+                    self._unlabelled.add(chat_id)
             else:  # no usable local archive: fall back to a real sync
                 chats.append(chat_id)
         if not chats:
@@ -1034,12 +1059,16 @@ def main(argv: list[str] | None = None) -> int:
     config, config_error = load_config_safe()
     if config_error:
         log(f"warning: {config_error}")
+    for warning in config.warnings:
+        log(f"warning: {warning}")
+    warnings = [*([config_error] if config_error else []), *config.warnings]
 
     located = runner.find_line(config)
     if located is None:
         runner.emit(
             {
                 "stopped": "fatal",
+                "warnings": warnings,
                 "error": {
                     "kind": "binary_missing",
                     "message": "The `line` executable was not found.",
@@ -1071,13 +1100,19 @@ def main(argv: list[str] | None = None) -> int:
         notifier = Notifier()
         if skipped:
             notify_skipped(notifier, skipped)
+    self_mid = make_syncer().self_mid()
+    if self_mid is None:
+        log(
+            "warning: could not check which account is logged in; own messages may not read "
+            '"Me" until that works'
+        )
     loop = WatchLoop(
         config=config,
         make_syncer=make_syncer,
         archiver=Archiver(config.archive_root),
         vip=vip,
         notifier=notifier,
-        self_mid=make_syncer().self_mid(),
+        self_mid=self_mid,
         archive_chats=archive_chats,
         archive_all=args.archive_all,
         download_types=() if args.no_download else config.download_types,
@@ -1101,6 +1136,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     summary: dict[str, Any] = {"stopped": reason, "error": error, **loop.stats.to_dict()}
     summary["skipped_entries"] = skipped
+    summary["warnings"] = warnings
     if error and error.get("kind") == "watcher_running":
         summary["message"] = (
             "Another `line watch` is already running (only one can run at a time). Stop it, or "

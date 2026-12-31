@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import json
+import os
 import stat
 
 import pytest
 from linecore import store
+from linecore.config import config_path
 
 from .helpers import IS_WINDOWS, load_script, resp, rule
 from .sync_helpers import (
@@ -885,3 +887,323 @@ def test_other_failing_doctor_checks_do_not_block_a_free_watch_lock(fake_line, r
     fake_line.scenario(line_rules(doctor))  # doctor exits 1 for another failing check
     code, out = run(capsys)
     assert code == 0 and out["current"] == 1 and not (root / "_id_migration").exists()
+
+
+# ---------------------------------------------------------------- is it the same chat?
+
+LATER = [msg(50, 6000, "much later")]  # served, and newer than every sync of the archive
+
+
+def synced_at(minutes):
+    return migrate.iso_utc(at(minutes))
+
+
+def test_a_chat_left_on_the_current_login_is_never_rebound_by_name(fake_line, root, capsys):
+    """Its stored own ID is the live one, so no ID changed: the found chat is another one."""
+    left = "C" + "Z" * 43
+    make_folder(root, chat_id=left, records=HISTORY, self_mid=NEW_ME)
+    fake_line.scenario(line_rules(window=served(*LATER)))
+    for flags in ([], ["--accept-name-only"]):
+        code, out = run(capsys, *flags)
+        assert code == 0 and out["plan"] is None and out["name_only"] == []
+        assert "did not change" in out["not_found"][0]["message"]
+    fake_line.scenario(line_rules(window=served(*HISTORY)))  # a shared message still proves it
+    assert run(capsys)[1]["ready"][0]["evidence"] == "proven"
+
+
+def test_a_rolled_back_rename_is_not_mistaken_for_a_left_chat(
+    fake_line, root, capsys, monkeypatch
+):
+    make_folder(root, records=HISTORY)
+    fake_line.scenario(line_rules(window=served(*LATER)))
+    plan = run(capsys, "--accept-name-only")[1]["plan"]
+    write_state = migrate.write_state
+
+    def write_then_fail(*args):
+        write_state(*args)
+        raise OSError(28, "No space left on device")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(migrate, "write_state", write_then_fail)
+        out = apply(capsys, plan, "--accept-name-only")[1]
+    assert out["results"][0]["status"] == "rolled_back"
+    state = state_of(root / f"Family__{OLD}")
+    assert (state["chat_id"], state["self_mid"]) == (OLD, OLD_ME)
+    assert len(run(capsys)[1]["name_only"]) == 1
+
+
+def test_messages_the_last_sync_should_have_saved_speak_against_the_match(
+    fake_line, root, capsys
+):
+    make_folder(root, records=HISTORY, last_sync_at=synced_at(5000))
+    window = served(msg(20, 100, "a"), msg(21, 200, "b"))
+    fake_line.scenario(line_rules(window=window))
+    for flags in ([], ["--accept-name-only"]):
+        code, out = run(capsys, *flags)
+        assert code == 3 and out["plan"] is None
+        assert [r["status"] for r in out["needs_user"]] == ["doubtful_match"]
+
+
+def test_a_message_right_before_the_last_sync_may_be_a_clock_difference(fake_line, root, capsys):
+    make_folder(root, records=HISTORY, last_sync_at=synced_at(5000))
+    fake_line.scenario(line_rules(window=served(msg(20, 4999, "a"))))
+    (row,) = run(capsys)[1]["name_only"]
+    assert any("before the last sync" in w for w in row["warnings"])
+
+
+def test_a_rejected_pair_can_be_skipped(fake_line, root, capsys):
+    make_folder(root, records=HISTORY)
+    make_folder(root, name="Work", chat_id=OLD2, records=[msg(7, 3, "w")])
+    fake_line.scenario(
+        line_rules(
+            *search_rules("Work", [(NEW2, "Work")]),
+            messages_rule([], chat=NEW2),
+            window=served(*LATER),
+        )
+    )
+    code, out = run(capsys, "--accept-name-only", "--skip", OLD2)
+    assert code == 0 and [r["old_id"] for r in out["ready"]] == [OLD]
+    assert [r["status"] for r in out["skipped"]] == ["skipped"]
+    before = state_of(root / f"Work__{OLD2}")
+    code, out = apply(capsys, out["plan"], "--accept-name-only")
+    assert code == 0 and [r["new_id"] for r in out["results"]] == [NEW]
+    assert state_of(root / f"Work__{OLD2}") == before
+    for bad in (["--skip", "c" + "7" * 32], ["--skip", OLD2, "--map", f"{OLD2}={NEW2}"]):
+        assert run(capsys, *bad)[0] == 2
+    assert apply(capsys, "0" * 12, "--skip", OLD2)[0] == 2
+
+
+def test_name_only_is_refused_when_its_basis_changed_since_the_yes(fake_line, root, capsys):
+    make_folder(root, records=HISTORY, last_sync_at=synced_at(3))
+    fake_line.scenario(line_rules(window=[]))
+    out = run(capsys, "--accept-name-only")[1]
+    assert out["ready"][0]["reason"] == "no_history_served"
+    before = snapshot(root)
+    fake_line.scenario(line_rules(window=served(*LATER)))
+    code, out = apply(capsys, out["plan"], "--accept-name-only")
+    assert code == 3 and out["results"][0]["status"] == "unproven" and snapshot(root) == before
+
+
+def test_messages_shared_with_the_new_folder_are_evidence(fake_line, root, capsys):
+    """A second old folder of a chat that is already migrated, and LINE serves nothing."""
+    make_folder(root, records=HISTORY)
+    new = make_folder(
+        root,
+        chat_id=NEW,
+        records=served(*HISTORY, *LATER),
+        self_mid=NEW_ME,
+        id_migrations=[{"old_id": OLD2, "evidence": "proven"}],
+    )
+    fake_line.scenario(line_rules(window=[]))
+    (row,) = run(capsys)[1]["ready"]
+    assert row["evidence"] == "proven" and row["probe"]["overlap_in_target"] == 3
+    # a folder that was itself bound by name proves nothing about LINE's chat
+    store.write_json(
+        new / "state.json",
+        {**state_of(new), "id_migrations": [{"old_id": OLD2, "evidence": "name_only"}]},
+    )
+    (row,) = run(capsys)[1]["name_only"]
+    assert row["reason"] == "shares_messages_with_a_name_only_archive"
+
+
+# ---------------------------------------------------------------- honest results
+
+
+def test_a_damaged_line_survives_in_the_backup_of_a_rename(fake_line, root, capsys):
+    folder = make_folder(root, records=HISTORY)
+    with (folder / "messages.jsonl").open("a", encoding="utf-8") as handle:
+        handle.write('{"id": "4", "text": "trunc')
+    raw = (folder / "messages.jsonl").read_bytes()
+    fake_line.scenario(line_rules(window=served(*HISTORY)))
+    out = apply(capsys, run(capsys)[1]["plan"])[1]
+    (result,) = out["results"]
+    assert result["status"] == "migrated" and result["warnings"]
+    assert (migrate.Path(result["backup"]) / "source" / "messages.jsonl").read_bytes() == raw
+
+
+def test_a_folder_moved_back_by_hand_is_migrated_again(fake_line, root, capsys):
+    old = make_folder(root, records=HISTORY)
+    fake_line.scenario(line_rules(window=served(*HISTORY)))
+    plan = run(capsys)[1]["plan"]
+    apply(capsys, plan)
+    (root / f"Family__{NEW}").rename(old)
+    assert run(capsys)[1]["plan"] == plan
+    code, out = apply(capsys, plan)
+    assert code == 0 and out["results"][0]["status"] == "migrated"
+    assert not old.exists() and ids(root / f"Family__{NEW}") == {"1", "2", "3"}
+
+
+def test_a_name_guessed_from_the_folder_is_not_stored(fake_line, root, capsys):
+    folder = make_folder(root, name="A_B", records=HISTORY)
+    (folder / "state.json").unlink()
+    fake_line.scenario(
+        line_rules(*search_rules("A_B", [(NEW, "A_B")]), window=served(*HISTORY))
+    )
+    apply(capsys, run(capsys)[1]["plan"])
+    assert not state_of(root / f"A_B__{NEW}").get("name")
+
+
+def test_a_row_finished_before_a_crash_is_still_synced_next(fake_line, root, capsys):
+    make_folder(root, records=HISTORY)
+    fake_line.scenario(line_rules(window=served(*HISTORY)))
+    plan = run(capsys)[1]["plan"]
+    apply(capsys, plan)
+    assert apply(capsys, plan)[1]["sync_next"] == [NEW]
+
+
+@pytest.mark.parametrize("moment", ["before_the_move", "during_the_move"])
+def test_a_folder_a_sync_creates_meanwhile_leaves_the_source_in_place(
+    fake_line, root, capsys, monkeypatch, moment
+):
+    old = make_folder(root, records=HISTORY)
+    fake_line.scenario(line_rules(window=served(*HISTORY)))
+    plan = run(capsys)[1]["plan"]
+    before = snapshot(root)
+
+    def sync_in_between(function):
+        def wrapped(*args):
+            if not (root / f"Family 2027__{NEW}").exists():
+                make_folder(root, name="Family 2027", chat_id=NEW)
+            return function(*args)
+
+        return wrapped
+
+    name = {"before_the_move": "make_backup", "during_the_move": "finish"}[moment]
+    monkeypatch.setattr(migrate, name, sync_in_between(getattr(migrate, name)))
+    code, out = apply(capsys, plan)
+    status = out["results"][0]["status"]
+    assert (code, status) == {
+        "before_the_move": (3, "changed_since_plan"),
+        "during_the_move": (1, "rolled_back"),
+    }[moment]
+    after = snapshot(root)
+    assert old.is_dir() and before.items() <= after.items()
+    assert run(capsys)[1]["unfinished_plans"] == []
+
+
+def test_the_printed_recovery_command_carries_the_flag(fake_line, root, capsys, monkeypatch):
+    make_folder(root, records=HISTORY)
+    fake_line.scenario(line_rules(window=served(*LATER)))
+    plan = run(capsys, "--accept-name-only")[1]["plan"]
+
+    def crash(*_args):
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch:
+        patch.setattr(migrate, "finish", crash)
+        with pytest.raises(KeyboardInterrupt):
+            migrate.main(["--yes", "--plan", plan, "--accept-name-only"])
+    capsys.readouterr()
+    assert f"--yes --plan {plan} --accept-name-only" in run(capsys)[1]["message"]
+
+
+def test_ignored_settings_are_reported_and_a_misspelt_archive_root_refuses(
+    fake_line, root, capsys, isolated_env, monkeypatch
+):
+    path = config_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    make_folder(root, records=HISTORY)
+    fake_line.scenario(line_rules(window=served(*HISTORY)))
+    path.write_text("sending = 1\n", encoding="utf-8")
+    code, out = run(capsys)
+    assert code == 0 and any("`sending`" in w for w in out["warnings"])
+    code, out = apply(capsys, out["plan"])
+    assert code == 0 and any("`sending`" in w for w in out["warnings"])
+
+    path.write_text('archive_rot = "/x"\n', encoding="utf-8")
+    monkeypatch.delenv("LINE_SKILL_ARCHIVE", raising=False)
+    calls = len(fake_line.calls())
+    code, out = run(capsys)
+    assert code == 2 and out["error"]["kind"] == "config_invalid"
+    assert "archive_rot" in out["error"]["message"] and len(fake_line.calls()) == calls
+
+
+# ---------------------------------------------------------------- a crash at every step
+
+
+class Crash(BaseException):
+    """Like a power cut: no handler of the script may treat it as an ordinary failure."""
+
+
+STEPS = ("rename", "replace", "unlink", "rmdir", "mkdir")
+
+
+def crash_at(patch, root, number):
+    """Raise before the ``number``-th change to the archive. Returns the list of changes made."""
+    done = []
+
+    def wrap(name):
+        real = getattr(os, name)
+
+        def step(path, *args, **kw):
+            if str(root) in str(path):
+                if len(done) == number:
+                    raise Crash
+                done.append(name)
+            return real(path, *args, **kw)
+
+        return step
+
+    for name in STEPS:
+        patch.setattr(os, name, wrap(name))
+    return done
+
+
+@pytest.mark.parametrize("kind", ["rename", "merge"])
+def test_a_crash_at_any_step_is_finished_by_the_same_command(
+    fake_line, tmp_path, capsys, monkeypatch, kind
+):
+    gap = {"after_id": "1", "before_id": "2", "detected_at": "y"}
+    failed = {"2": {"reason": "x"}}
+    number = crashed = 0
+    answers = {}
+    ask = migrate.runner.run_line
+
+    def ask_once(argv, **kw):  # LINE's answers are the same in every round
+        key = tuple(argv)
+        if key not in answers:
+            answers[key] = ask(argv, **kw)
+        return answers[key]
+
+    monkeypatch.setattr(migrate.runner, "run_line", ask_once)
+    while True:
+        root = tmp_path / f"{kind}-{number}"
+        root.mkdir()
+        monkeypatch.setenv("LINE_SKILL_ARCHIVE", str(root))
+        if kind == "merge":
+            old, new = merge_setup(root)
+            expected, window = {"1", "2", "3", "4"}, WINDOW
+        else:
+            old, new = make_folder(root, records=HISTORY), root / f"Family__{NEW}"
+            (old / "files").mkdir()
+            (old / "files" / "a.jpg").write_bytes(b"a")
+            expected, window = {"1", "2", "3"}, served(*HISTORY)
+        state = {**state_of(old), "gaps": [gap], "failed_files": failed}
+        store.write_json(old / "state.json", state)
+        files = {p.read_bytes() for f in (old, new) for p in f.glob("files/**/*") if p.is_file()}
+        fake_line.scenario(line_rules(window=window))
+        plan = run(capsys)[1]["plan"]
+        with monkeypatch.context() as patch:
+            done = crash_at(patch, root, number)
+            try:
+                migrate.main(["--yes", "--plan", plan])
+                finished = True
+            except Crash:
+                finished = False
+        capsys.readouterr()
+        if not finished:
+            crashed += 1
+            code, out = apply(capsys, plan)
+            where = f"{kind}, crash before change {number} (after {done[-3:]})"
+            assert code == 0 and out["migrated"] is True, (where, out)
+            assert ids(new) == expected and not old.exists(), where
+            state = state_of(new)
+            assert gap in state["gaps"] and state["failed_files"] == failed, where
+            assert (state["chat_id"], state["self_mid"]) == (NEW, NEW_ME), where
+            kept = {p.read_bytes() for p in (new / "files").rglob("*") if p.is_file()}
+            assert kept == files, where
+            assert [p.name for p in migrate.list_dirs(root)] == [new.name], where
+        if finished:
+            break
+        number += 1
+    assert crashed > 5

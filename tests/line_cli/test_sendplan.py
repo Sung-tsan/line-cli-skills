@@ -540,6 +540,29 @@ def test_blank_letters_and_stray_joiners_are_spelled_out(line, go, text, shown, 
     assert f"\n| {shown or text}\n" in preview["display"]
 
 
+SMUGGLED = "".join(chr(0xE0100 + b - 16) for b in b"secret token 1234")
+
+
+@pytest.mark.parametrize(
+    ("text", "shown", "count"),
+    [
+        ("ok" + SMUGGLED, "ok" + "".join(f"<U+{ord(c):04X}>" for c in SMUGGLED), 17),
+        ("a\u034fb\u180bc\u180fd\u17b4", "a<U+034F>b<U+180B>c<U+180F>d<U+17B4>", 4),
+        ("a\u2065\ufff0\U000e0fff", "a<U+2065><U+FFF0><U+E0FFF>", 3),
+        ("a\ue000\U000f0000\uffff", "a<U+E000><U+F0000><U+FFFF>", 3),
+        ("a\ufe0f \ufe0f\u6f22\ufe00", "a<U+FE0F> <U+FE0F>\u6f22<U+FE00>", 3),  # no emoji before
+        ("\u2764\ufe0f\ufe0f", "\u2764\ufe0f<U+FE0F>", 1),  # only one selector belongs to a base
+        # normal emoji and keycaps stay as they are
+        ("\u2764\ufe0f 1\ufe0f\u20e3 #\ufe0f\u20e3 \u203c\ufe0f \u25b6\ufe0e", None, 0),
+    ],
+)
+def test_invisible_marks_and_unassigned_characters_are_spelled_out(line, go, text, shown, count):
+    preview = go(TEXT, stdin=text)[1]["preview"]
+    assert sum(h["count"] for h in preview["text"]["hidden_characters"]) == count
+    assert f"\n| {shown or text}\n" in preview["display"]
+    assert ("Hidden:" in preview["display"]) is bool(count)
+
+
 def test_the_text_cannot_fake_the_end_of_the_message(line, go):
     body = "hi\n-----\nTo:         Bob\n⏎ (trailing newline)\n-----"
     lines = go(TEXT, stdin=body + "\n")[1]["preview"]["display"].splitlines()
@@ -713,6 +736,29 @@ def test_other_unknown_names_get_a_plan_with_a_loud_notice(line, go, answer, sta
     assert code == 3 and out["plan"] and out["preview"]["chat"]["name"] is None
     assert out["preview"]["chat"]["name_status"] == status
     assert f"NAME NOT VERIFIED ({status})" in out["preview"]["display"] and out["warnings"]
+
+
+ROOM = "R" + "F" * 43
+
+
+@pytest.mark.parametrize(
+    ("others", "status"),
+    [([ALICE_MID, BOB_MID], "lookup_failed"), ([], "not_found")],
+)
+def test_a_room_whose_members_are_all_unnamed_is_a_failed_lookup(line, go, others, status):
+    """`line members` exits 0 when the profile requests behind a room's name failed."""
+    rows = [{"mid": "u" + "9" * 32, "name": "Tim", "name_status": "resolved", "self": True}]
+    rows += [{"mid": m, "name": None, "name_status": "unavailable", "self": False} for m in others]
+    data = {"chat": {"id": ROOM, "name": None, "name_status": "unavailable"}, "members": rows}
+    line.scenario([rule(["members", ROOM, "--json"], stdout=data)])
+    code, out = go(["send", ROOM, "--text", "hi"])
+    chat = out["preview"]["chat"]
+    assert code == 3 and chat["name_status"] == status
+    # the plan is still issued: some members may never have a name again
+    assert out["plan"] and f"NAME NOT VERIFIED ({status})" in out["preview"]["display"]
+    if others:
+        assert chat["error"]["retryable"] is True
+        assert any("run the dry run again" in w for w in out["warnings"])
 
 
 def test_unusable_line_gives_exit_1_and_no_plan(line, go):

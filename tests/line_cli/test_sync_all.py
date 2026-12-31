@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 from linecore import store
 from linecore.config import config_path
 
-from .helpers import GID, resp, rule
+from .helpers import GID, WHOAMI_OK, resp, rule
 from .sync_helpers import (
     ALICE,
     CHAT,
+    ME,
     base_rules,
     messages_rule,
     msg,
@@ -343,3 +346,41 @@ def test_non_standard_ids_only_match_exactly(tmp_path):
     (tmp_path / "abc").mkdir()
     found = sorted(p.name for p in store.find_chat_dirs(tmp_path, "abc"))
     assert found == ["Name__abc", "abc"]  # no prefix match, no partial-ID match
+
+
+@pytest.mark.parametrize("listing_fails", [False, True])
+def test_all_reports_an_unreadable_config(fake_line, archive_root, capsys, listing_fails):
+    """The fallback settings may point at another archive, so the JSON has to say so."""
+    path = config_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("not toml [", encoding="utf-8")
+    listing = rule(["chats", "--json"], exit=1, stderr="line: boom")
+    if not listing_fails:
+        listing = chats_listing(CHAT)
+    fake_line.scenario(base_rules(listing, messages_rule([msg(1, 0, "hello")])))
+    _, out = run_sync(capsys, "--all")
+    (warning,) = out["warnings"]
+    assert "not valid TOML" in warning
+
+
+def test_a_failed_whoami_is_asked_again_for_the_next_chat(fake_line, archive_root, capsys):
+    whoami = rule(
+        ["whoami", "--json"],
+        responses=[resp(1, "", "line: dial tcp: i/o timeout"), resp(0, WHOAMI_OK)],
+    )
+    fake_line.scenario(
+        [
+            whoami,
+            *base_rules(
+                chats_listing(CHAT, OTHER),
+                messages_rule([msg(1, 0, "mine", ME)], chat=CHAT),
+                messages_rule([msg(2, 1, "mine", ME)], chat=OTHER),
+            ),
+        ]
+    )
+    code, out = run_sync(capsys, "--all")
+    first, second = out["chats"]
+    assert code == 0 and any('"Me"' in w and "network" in w for w in first["warnings"])
+    assert second["warnings"] == []
+    assert "**Me**: mine" in Path(second["messages_md"]).read_text(encoding="utf-8")
+    assert sum(a[:1] == ["whoami"] for a in fake_line.argv_calls()) == 2

@@ -50,7 +50,7 @@ if sys.version_info < (3, 11):  # noqa: UP036 - friendly message instead of an I
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from linecore import attach, runner  # noqa: E402
+from linecore import attach, runner, sendplan  # noqa: E402
 from linecore.config import Config, load_config_safe  # noqa: E402
 from linecore.plan import plan_digest  # noqa: E402
 
@@ -59,22 +59,6 @@ EXIT_OK, EXIT_FAIL, EXIT_USAGE, EXIT_DECIDE, EXIT_NOT_FOUND = 0, 1, 2, 3, 4
 DEFAULT_DELAY = 3.0  # seconds between recipients; keeps clear of LINE's rate limits
 DEFAULT_MAX_RECIPIENTS = 50
 MAX_TEXT_UNITS = 10_000  # upstream limit, in UTF-16 code units
-
-# A failed send of one of these kinds provably did not go out; any other failure (timeout, network,
-# an unknown error, a cancelled process) may have been delivered before the answer was lost.
-NOTHING_SENT = {
-    "busy",
-    "not_logged_in",
-    "session_replaced",
-    "binary_missing",
-    "usage",
-    "message_too_long",
-    "ambiguous_name",
-    "name_not_found",
-    "watcher_running",
-    "encryption_required",
-    "attachment_too_large",  # the CLI checks the size before any request
-}
 
 _sleep = time.sleep  # indirection so tests can run without waiting
 
@@ -189,6 +173,62 @@ def resolve_recipients(entries: list[str], config: Config) -> dict[str, Any]:
     return {"resolved": resolved, "unresolved": unresolved, "duplicates": duplicates}
 
 
+# ---------------------------------------------------------------- what the human sees
+
+
+def check_names(resolved: list[dict[str, Any]], config: Config) -> None:
+    """Dry run only: add the name behind every recipient given as a bare ID, or say it is unknown.
+
+    A full ID stays valid without a name. Once `line` cannot be reached, the others are not asked.
+    """
+    failure: dict[str, Any] | None = None
+    for row in resolved:
+        if row["name"]:  # found by its exact name
+            row.update(name_status="resolved", name_source="line")
+            continue
+        if failure is None:
+            row.update(sendplan.recipient_name(row["id"], config))
+            error = row.get("error") or {}
+            kind = str(error.get("kind"))
+            if kind in runner.TRANSIENT_KINDS | sendplan.FATAL_KINDS or kind.startswith("storage_"):
+                failure = error
+        else:
+            row.update(name_status="lookup_failed", name_source=None, error=failure)
+
+
+def describe(message: Message, resolved: list[dict[str, Any]]) -> dict[str, Any]:
+    """``display`` (show it unchanged), ``hidden_characters`` and ``warnings`` of a dry run."""
+    warnings = [
+        f"the name of {row['id']} could not be verified: the user must recognise the full chat ID"
+        for row in resolved
+        if row["name_status"] != "resolved"
+    ]
+    out = [f"To:         {len(resolved)} recipient(s), in this order"]
+    for number, row in enumerate(resolved, 1):
+        name = sendplan.render_name(row["name"], row["name_status"], row["name_source"])
+        out.append(f"{number:>4}. {name} {row['id']}")
+    if message.allow_non_e2ee:
+        out.append(
+            "Encryption: NOT required - LINE can read this message in every chat without "
+            "end-to-end encryption"
+        )
+    hidden: list[dict[str, Any]] = []
+    if message.text is not None:
+        facts = sendplan.text_facts(message.text)
+        hidden = facts["hidden_characters"]
+        if hidden:
+            warnings.append("the text contains hidden characters, shown as <U+...>")
+        out += sendplan.render_text(facts)
+    if message.attachment:
+        path = str(message.attachment.path)
+        if sendplan.visible(path, one_line=True) != path:
+            warnings.append("the file's path contains hidden characters, shown as <U+...>")
+        out += sendplan.render_attachment(
+            path, "file", message.attachment.size, message.attachment.sha256
+        )
+    return {"display": "\n".join(out), "hidden_characters": hidden, "warnings": warnings}
+
+
 # ---------------------------------------------------------------- sending
 
 
@@ -214,7 +254,7 @@ def _send_one(chat_id: str, message: Message, config: Config) -> dict[str, Any]:
                 "delivered": delivered,
                 "failed_step": step,
                 "error": error,
-                "may_have_been_delivered": error.get("kind") not in NOTHING_SENT,
+                "may_have_been_delivered": runner.may_have_been_delivered(result.error),
             }
             return out
         delivered.append(step)
@@ -395,6 +435,10 @@ def main(argv: list[str] | None = None) -> int:
         "plan": plan,
     }
 
+    if not args.yes:
+        check_names(resolved, config)
+        report.update(describe(message, resolved))
+
     if unresolved:
         report["sent"] = False
         report["message"] = (
@@ -412,8 +456,7 @@ def main(argv: list[str] | None = None) -> int:
     if not args.yes:
         report["sent"] = False
         report["message"] = (
-            "Dry run: nothing was sent. Show the user every recipient, the exact text and, for "
-            "a file, its path, size and SHA-256, and "
+            "Dry run: nothing was sent. Show the user `display` unchanged and any warnings, and "
             f"only after an explicit yes run again with --yes --plan {plan}."
         )
         runner.emit(report)

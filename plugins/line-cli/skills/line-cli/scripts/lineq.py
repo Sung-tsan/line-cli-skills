@@ -42,7 +42,6 @@ FULL_ID = re.compile(r"^(?:[uUcCrR][A-Za-z0-9_-]{43}|[ucr][0-9a-f]{32})$")
 KIND_BY_PREFIX = {"u": "direct", "c": "group", "r": "room"}
 # One extra round for searches still busy after run_line's own retries (waits via runner._sleep).
 RESOLVE_BUSY_WAIT = 5.0
-RETRYABLE_KINDS = {"busy", "network", "timeout"}
 
 
 def _norm(text: str) -> str:
@@ -122,7 +121,7 @@ def resolve_name(
         "contacts": ["contacts", "--search", query, "--json"],
     }
     results = {
-        source: runner.run_line(argv, config=config, binary=binary)
+        source: runner.run_lookup(argv, config=config, binary=binary)
         for source, argv in searches.items()
     }
     # A briefly held session lock must not turn into an active-only search: wait once, retry.
@@ -130,7 +129,7 @@ def resolve_name(
     if busy:
         runner._sleep(RESOLVE_BUSY_WAIT)
         for source in busy:
-            results[source] = runner.run_line(searches[source], config=config, binary=binary)
+            results[source] = runner.run_lookup(searches[source], config=config, binary=binary)
     # Noted before the fallback below replaces a failed chats result with an ok one.
     lost: dict[str, dict[str, Any]] = {
         source: {"source": source, "kind": kind}
@@ -216,7 +215,7 @@ def resolve_name(
         return {
             **base,
             "status": "incomplete",
-            "retryable": any(f["kind"] in RETRYABLE_KINDS for f in lost.values()),
+            "retryable": any(f["kind"] in runner.TRANSIENT_KINDS for f in lost.values()),
             "message": "The lookup was incomplete (a search failed), so nothing was picked: other "
             "chats with this name may exist. If retryable is true, run resolve again shortly; "
             "otherwise show the candidates to the user and use the full chat ID they choose. "
@@ -388,17 +387,6 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-# On top of broadcast.NOTHING_SENT: never started, or refused with proof that nothing was sent.
-SEND_NEVER_STARTED = {
-    "read_only",
-    "exec_failed",
-    "message_not_found",
-    "lookup_incomplete",
-    "e2ee_receiver_key_rejected",
-    "group_member_mismatch",
-}
-
-
 def _refuse_send(error: dict[str, Any], code: int, **extra: Any) -> int:
     runner.emit(
         {
@@ -491,8 +479,6 @@ def run_send(
 def _send_once(
     args: argparse.Namespace, request: sendplan.SendRequest, file: Path | None, config: Config
 ) -> int:
-    from broadcast import NOTHING_SENT  # same folder; broadcast imports lineq late as well
-
     try:
         claimed = sendplan.claim_plan(args.plan)
     except OSError as exc:
@@ -522,8 +508,7 @@ def _send_once(
     result = runner.run_line(argv, stdin_text=request.text, timeout=args.timeout, config=config)
     payload = {**result.to_dict(), "plan": args.plan}
     if not result.ok:
-        kind = result.error.kind if result.error else "error"
-        payload["may_have_been_delivered"] = kind not in NOTHING_SENT | SEND_NEVER_STARTED
+        payload["may_have_been_delivered"] = runner.may_have_been_delivered(result.error)
         payload["message"] = (
             "The send failed and was not retried. This plan is used up: another attempt needs a "
             "new dry run and a new yes, after checking the chat's latest messages if "

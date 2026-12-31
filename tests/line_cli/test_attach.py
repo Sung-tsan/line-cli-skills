@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import hashlib
 import os
+import signal
 import stat
+import tempfile
+import time
 from dataclasses import replace
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
@@ -143,10 +146,23 @@ def test_an_open_descriptor_cannot_hide_the_real_path(isolated_env):
 
 
 @pytest.mark.parametrize(
-    "name", ["ID_RSA", "server.PEM", "Prod.env", "Token.json", "Login Data", "vault.kdbx"]
+    "name",
+    [
+        *("ID_RSA", "server.PEM", "Prod.env", "Token.json", "Login Data", "vault.kdbx"),
+        *("passwords.txt", "Chrome Passwords.csv", "1password-export.csv", "htpasswd", "passwd"),
+        *("recovery-codes.txt", "github-recovery-codes.txt", "Backup-codes-tim.txt"),
+        *("My Passwords.txt", "export.1pux", "bitwarden_export_2026.json"),
+    ],
 )
 def test_sensitive_names_ignore_case(home, name):
     assert reason(put(home / name, b"x")) == "sensitive_name"
+
+
+@pytest.mark.parametrize(
+    "name", ["password-reset-guide.pdf", "Password policy.docx", "recovery plan.pdf", "backup.zip"]
+)
+def test_documents_about_passwords_are_not_password_files(home, name):
+    assert inspect(put(home / name, b"x")).name == name
 
 
 def test_keynote_zip_key_is_allowed_but_another_key_file_is_not(home):
@@ -250,6 +266,27 @@ def test_staged_copy_is_removed_when_the_send_raises(home):
     with pytest.raises(RuntimeError), attach.staged(got) as copy:
         raise RuntimeError("boom")
     assert not copy.parent.exists()
+
+
+def test_staged_copy_is_removed_when_the_script_is_terminated(home):
+    got = inspect(put(home / "Downloads" / "a.pdf"))
+    before = signal.getsignal(signal.SIGTERM)
+    with pytest.raises(SystemExit) as caught, attach.staged(got) as copy:
+        signal.raise_signal(signal.SIGTERM)
+    assert caught.value.code == 143 and not copy.parent.exists()
+    assert signal.getsignal(signal.SIGTERM) == before
+
+
+def test_copies_left_by_a_killed_run_are_removed_after_a_day(home, tmp_path, monkeypatch):
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path / "tmp"))
+    old, fresh, other = (
+        put(tmp_path / "tmp" / name / "a.pdf").parent
+        for name in ("line-skill-send-old", "line-skill-send-new", "somebody-else")
+    )
+    for folder in (old, other):
+        os.utime(folder, (time.time() - 2 * 86400,) * 2)
+    with attach.staged(inspect(put(home / "Downloads" / "a.pdf"))) as copy:
+        assert copy.exists() and not old.exists() and fresh.exists() and other.exists()
 
 
 def test_failure_to_stage_is_reported(home, monkeypatch):

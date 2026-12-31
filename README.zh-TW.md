@@ -85,8 +85,9 @@ npx skills add timliudev/line-cli-skills
 - **已實測**（真實 LINE 帳號，**僅限 Windows**）：引導式安裝、登入、聊天室名稱解析、同步與存檔、附件下載、群組名稱。
 - **macOS 與 Linux：** 只有單元測試，尚未在真實的 macOS 或 Linux 機器上試過。
 - **發送可正常使用**（已在 Windows、line-cli v0.4.0 實測：文字訊息成功送達一對一聊天室，並為端對端加密；v0.5.0 也已在群組實測，包含 @提及、@All 與回覆較舊的訊息；v0.9.0 也實測了傳文字到群組）。只有對方的 Letter Sealing 金鑰是舊版時才會失敗（LINE 以 TalkException 86 拒絕，上游不會降版重試；v0.9.0 起已在上游修正這個問題，但尚未用這類對象重新測試；目前固定的版本是 v0.9.2，尚未在此版本做任何實測）。此時訊息不會送出，Claude 會明確告訴你「沒有送出」，請改用 LINE App 傳送。回覆（`--reply-to`）走同一條發送路徑，但未另外實測。回應表情與收回已實作（每次都需確認），尚未實測。從 v0.5.0 起，若 LINE 回報聊天室沒有端對端加密，`line` 會自動改走 HTTPS/TLS（沒有端對端加密，LINE 讀得到內容）；本技能預設擋下這種情況（`--require-e2ee`）：發送會以 `encryption_required` 失敗、什麼都不會送出，只有你明確同意，Claude 才會在沒有端對端加密下發送。圖片預設以檔案傳送；只有你要求直接顯示在聊天室時才用 `--image`：一樣要你確認，對方收到的是重新編碼的版本（較小的 JPEG、移除中繼資料），且尚未實測。
+- **只用模擬的 `line` 測試過，從未在真實帳號上執行：** 把存檔搬到新的聊天室 ID（`migrate_archive.py`）、兩段式發送（先預覽，再用只能使用一次的 plan 送出），以及送出檔案前的檢查。
 - **media-digest：** 關鍵影格擷取是用 ffmpeg 產生的合成媒體測試的，尚未用真實錄影測試。語音轉文字轉接器（faster-whisper、whisper.cpp、OpenAI 相容服務、自訂指令）**尚未**對真實的引擎或服務執行過；它們的單元測試只使用模擬（fake）物件。
-- **Evals：** 7 個 plugin eval（[docs/EVALS.md](docs/EVALS.md)）各執行過一次（每個案例跑 3 次），7 個全數通過。它們檢查的是 skill 的觸發與寫入前先詢問的行為，並不涉及 LINE 本身。
+- **Evals：** 7 個 plugin eval（[docs/EVALS.md](docs/EVALS.md)）在 v0.1.0 時各執行過一次（每個案例跑 3 次），7 個全數通過；之後沒有再跑過。它們檢查的是 skill 的觸發與寫入前先詢問的行為，並不涉及 LINE 本身。
 - **已知限制：** 上游 `chats --search` 失敗時，名稱搜尋只涵蓋活躍聊天室（使用指南的疑難排解表另有兩項相關修正）。
 - **@提及：** 可以真正提及對方：Claude 會用 `line members` 查出成員並組出提及（群組也支援 @All）；只輸入純文字的「@名字」仍不會通知任何人。
 - **已知限制：** 一次只能一台裝置。LINE 會把 line-cli 的登入顯示為一台額外的 Android 裝置，並可能登出同類型的另一個登入，所以在第二台電腦用 line-cli 登入，第一台可能會被登出（之後會出現「LINE session was invalidated or replaced by another client」）。Claude 重新登入前會先詢問你，因為那可能讓另一台裝置登出。用 line-cli v0.8.0 或更早版本存下的登入仍是 Chrome 版 LINE，LINE 會在 2027-01-26 終止它；`setup.py --doctor` 會標示出來，要切換就得先 `line logout` 再重新登入（Claude 會先詢問）。
