@@ -185,3 +185,46 @@ def test_watch_archive_chats_is_an_allowlist_of_names_or_ids(tmp_path):
     write_config(tmp_path / "x", "[watch]\narchive_chats = [3]\n")
     with pytest.raises(cfg.ConfigError, match="archive_chats"):
         cfg.load_config(env, "linux")
+
+
+def test_attachments_allowed_dirs_default_and_expansion(isolated_env):
+    path = cfg.config_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    assert cfg.load_config().attachment_allowed_dirs is None
+    path.write_text("[attachments]\n", encoding="utf-8")
+    assert cfg.load_config().attachment_allowed_dirs is None
+    path.write_text("[attachments]\nallowed_dirs = []\n", encoding="utf-8")
+    assert cfg.load_config().attachment_allowed_dirs == ()
+    path.write_text('[attachments]\nallowed_dirs = ["~/out", "rel"]\n', encoding="utf-8")
+    loaded = cfg.load_config()
+    assert loaded.attachment_allowed_dirs == (isolated_env / "home" / "out", path.parent / "rel")
+    assert loaded.attachments_error is None
+    assert loaded.to_dict()["attachments"]["allowed_dirs"][1] == str(path.parent / "rel")
+
+
+@pytest.mark.parametrize(
+    "table",
+    [
+        '[attachments]\nallow_dirs = ["x"]\n',
+        '[attachments]\nallowed_dirs = "x"\n',
+        "[attachments]\nallowed_dirs = [1]\n",
+        '[attachments]\nallowed_dirs = [""]\n',
+        '[[attachments]]\nallowed_dirs = ["x"]\n',
+        '[attachment]\nallowed_dirs = ["x"]\n',
+    ],
+)
+def test_an_attachments_mistake_keeps_every_other_setting(isolated_env, table):
+    archive = isolated_env / "my-archive"
+    path = cfg.config_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        f"line_path = '/opt/x/line'\narchive_root = '{archive.as_posix()}'\n"
+        f'[watch]\nvip_chats = ["Alice"]\n{table}',
+        encoding="utf-8",
+    )
+    loaded, error = cfg.load_config_safe()
+    assert error is None
+    assert loaded.archive_root == archive and loaded.line_path == "/opt/x/line"
+    assert loaded.watch_vip_chats == ("Alice",)
+    assert loaded.attachments_error and loaded.attachment_allowed_dirs is None
+    assert any("no attachment can be sent" in w for w in loaded.warnings)

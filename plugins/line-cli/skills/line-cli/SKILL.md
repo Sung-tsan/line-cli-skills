@@ -319,7 +319,8 @@ with `--yes`. Never build a loop of `send` calls yourself.
    or, always safe, the full chat ID (`candidates` lists the IDs). A full ID never needs a
    lookup, so it works even when name searches fail. Then dry-run again.
 3. **Show the user** the complete resolved list (name, type and ID of every recipient, nobody
-   omitted or abbreviated), the exact text (and the file name and size), the pause between sends,
+   omitted or abbreviated), the exact text (and for a file its resolved path, size and SHA-256 from
+   `file` in the output), the pause between sends,
    and that it goes out one by one. Wait for an explicit yes to exactly this list and text. Any
    change to the list or the text means a new dry run and a new yes.
 4. Only then run the same command again with `--yes --plan HASH`. `--plan` is **required** with
@@ -328,6 +329,10 @@ with `--yes`. Never build a loop of `send` calls yourself.
    send is refused with exit `3` if any of them changed in between. It
    sends sequentially with `--delay` seconds between recipients (default 3), at most
    `--max-recipients` (default 50). With `--file`, the text goes first and the file second.
+   `--file` refuses secrets, hidden files, links, the archive and, if the user set
+   `[attachments] allowed_dirs`, other folders (`attachment_blocked`, exit `2`). Never copy or
+   rename a file to get around it; see [references/safety.md](references/safety.md). This check
+   covers `broadcast.py` only, not `lineq.py run -- send`.
 5. **It stops at the first failure and nothing is retried.** The report has `results[]`, each
    `sent`, `failed` or `not_attempted`, and `summary` counts. Tell the user exactly who received
    it, who failed (`may_have_been_delivered: true` means a lost answer may still have been

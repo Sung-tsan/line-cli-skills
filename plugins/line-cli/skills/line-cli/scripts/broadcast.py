@@ -10,6 +10,10 @@ FILE has one chat name or full chat ID per line; blank lines and lines starting 
 ignored. The message is TEXT (or stdin), optionally followed by a file attachment: LINE's `send`
 takes either text or a file, so with both the text goes first and the file second.
 
+--file is checked by linecore/attach.py (secrets, the archive, links and, if configured,
+`[attachments] allowed_dirs`), and what is sent is a private copy of the bytes that were hashed
+for the plan.
+
 Without --yes nothing is sent: every recipient is resolved and the result is printed. A recipient
 only counts as resolved with an exact name match from a complete lookup or a full chat ID; partial
 names, incomplete lookups (use the full ID), several matches and no match are listed under
@@ -23,9 +27,10 @@ guard so LINE's HTTPS/TLS fallback is used, which LINE can read.
 
 Exit codes
   0  dry run: all recipients resolved / --yes: everything was sent
-  1  a send failed (see `results`; later recipients were not attempted), or `line` could not look
-     a recipient up
-  2  usage error (bad file, empty or too long text, ...)
+  1  a send failed (see `results`; later recipients were not attempted), `line` could not look
+     a recipient up, or the attachment's temporary copy could not be written (nothing sent)
+  2  usage error (bad file, empty or too long text, ...) or a refused attachment
+     (`attachment_blocked`)
   3  needs the user: ambiguous, inexact or incomplete recipients, or the plan changed since the
      dry run
   4  every unresolved recipient matched nothing
@@ -34,11 +39,9 @@ Exit codes
 from __future__ import annotations
 
 import argparse
-import hashlib
-import json
 import sys
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -47,15 +50,15 @@ if sys.version_info < (3, 11):  # noqa: UP036 - friendly message instead of an I
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from linecore import runner  # noqa: E402
+from linecore import attach, runner  # noqa: E402
 from linecore.config import Config, load_config_safe  # noqa: E402
+from linecore.plan import plan_digest  # noqa: E402
 
 EXIT_OK, EXIT_FAIL, EXIT_USAGE, EXIT_DECIDE, EXIT_NOT_FOUND = 0, 1, 2, 3, 4
 
 DEFAULT_DELAY = 3.0  # seconds between recipients; keeps clear of LINE's rate limits
 DEFAULT_MAX_RECIPIENTS = 50
 MAX_TEXT_UNITS = 10_000  # upstream limit, in UTF-16 code units
-MAX_FILE_BYTES = 20 * 1024 * 1024  # upstream attachment cap
 
 # A failed send of one of these kinds provably did not go out; any other failure (timeout, network,
 # an unknown error, a cancelled process) may have been delivered before the answer was lost.
@@ -99,17 +102,10 @@ class Message:
     text: str | None
     file: Path | None
     allow_non_e2ee: bool = False  # False: every send carries --require-e2ee
+    attachment: attach.Attachment | None = None  # facts about `file`, from attach.inspect
 
     def steps(self) -> list[str]:
         return [name for name, present in (("text", self.text), ("file", self.file)) if present]
-
-
-def file_sha256(path: Path) -> str:
-    digest = hashlib.sha256()
-    with open(path, "rb") as handle:
-        for block in iter(lambda: handle.read(1 << 20), b""):
-            digest.update(block)
-    return digest.hexdigest()
 
 
 def plan_hash(chat_ids: list[str], message: Message) -> str:
@@ -122,13 +118,12 @@ def plan_hash(chat_ids: list[str], message: Message) -> str:
         "ids": chat_ids,
         "text": message.text,
         "file": str(message.file) if message.file else None,
-        "file_size": message.file.stat().st_size if message.file else None,
-        "file_sha256": file_sha256(message.file) if message.file else None,
+        "file_size": message.attachment.size if message.attachment else None,
+        "file_sha256": message.attachment.sha256 if message.attachment else None,
     }
     if message.allow_non_e2ee:
         payload["allow_non_e2ee"] = True
-    blob = json.dumps(payload, ensure_ascii=False, sort_keys=True).encode("utf-8")
-    return hashlib.sha256(blob).hexdigest()[:12]
+    return plan_digest(payload)
 
 
 # ---------------------------------------------------------------- resolving
@@ -315,7 +310,10 @@ def _usage_error(message: str) -> int:
     return EXIT_USAGE
 
 
-def _load_message(args: argparse.Namespace) -> tuple[Message | None, str | None]:
+def _load_message(
+    args: argparse.Namespace, config: Config, config_error: str | None
+) -> tuple[Message | None, str | None]:
+    """``(message, None)`` or ``(None, problem)``; a refused file raises AttachmentError."""
     text: str | None = args.text
     if args.stdin:
         text = sys.stdin.buffer.read().decode("utf-8", errors="replace")
@@ -325,17 +323,13 @@ def _load_message(args: argparse.Namespace) -> tuple[Message | None, str | None]
             return None, "the message text is empty"
         if utf16_units(text) > MAX_TEXT_UNITS:
             return None, f"the text is longer than {MAX_TEXT_UNITS} UTF-16 units (LINE's limit)"
-    file: Path | None = None
-    if args.file:
-        file = Path(args.file).expanduser()
-        if not file.is_file():
-            return None, f"--file {args.file}: not a file"
-        if file.stat().st_size > MAX_FILE_BYTES:
-            return None, "the file is larger than 20 MiB (the CLI's limit)"
-        file = file.resolve()
+    attachment: attach.Attachment | None = None
+    if args.file is not None:
+        attachment = attach.inspect(args.file, config, config_error=config_error)
+    file = attachment.path if attachment else None
     if text is None and file is None:
         return None, "give the message with --text or --stdin (and/or --file)"
-    return Message(text, file, allow_non_e2ee=args.allow_non_e2ee), None
+    return Message(text, file, args.allow_non_e2ee, attachment), None
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -362,13 +356,16 @@ def main(argv: list[str] | None = None) -> int:
             "sending to many chats at once can get an account restricted. Split the list or "
             "raise the limit on purpose."
         )
-    message, problem = _load_message(args)
-    if message is None:
-        return _usage_error(problem or "no message")
-
     config, config_error = load_config_safe()
     if config_error:
         runner.log(f"warning: {config_error}")
+    try:
+        message, problem = _load_message(args, config, config_error)
+    except attach.AttachmentError as exc:
+        runner.emit({"status": "error", "error": exc.to_dict()})
+        return EXIT_USAGE
+    if message is None:
+        return _usage_error(problem or "no message")
 
     found = resolve_recipients(entries, config)
     resolved, unresolved = found["resolved"], found["unresolved"]
@@ -378,8 +375,12 @@ def main(argv: list[str] | None = None) -> int:
         "mode": "send" if args.yes else "dry_run",
         "text": message.text,
         "file": (
-            {"path": str(message.file), "bytes": message.file.stat().st_size}
-            if message.file
+            {
+                "path": str(message.file),
+                "bytes": message.attachment.size,
+                "sha256": message.attachment.sha256,
+            }
+            if message.attachment
             else None
         ),
         "steps_per_recipient": message.steps(),
@@ -408,7 +409,8 @@ def main(argv: list[str] | None = None) -> int:
     if not args.yes:
         report["sent"] = False
         report["message"] = (
-            "Dry run: nothing was sent. Show the user every recipient and the exact text, and "
+            "Dry run: nothing was sent. Show the user every recipient, the exact text and, for "
+            "a file, its path, size and SHA-256, and "
             f"only after an explicit yes run again with --yes --plan {plan}."
         )
         runner.emit(report)
@@ -423,7 +425,16 @@ def main(argv: list[str] | None = None) -> int:
         runner.emit(report)
         return EXIT_DECIDE
 
-    results = send_all(resolved, message, config, delay=args.delay)
+    if message.attachment is None:
+        results = send_all(resolved, message, config, delay=args.delay)
+    else:
+        try:  # every recipient gets the bytes the plan was checked against
+            with attach.staged(message.attachment) as copy:
+                approved = replace(message, file=copy)
+                results = send_all(resolved, approved, config, delay=args.delay)
+        except attach.AttachmentError as exc:  # the copy was not written: nothing sent
+            runner.emit({"status": "error", "sent": False, "error": exc.to_dict()})
+            return EXIT_FAIL
     counts = summarize(results)
     report.update(
         {

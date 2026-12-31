@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+import hashlib
 import io
 import json
+import os
+from pathlib import Path
 
 import pytest
+from linecore.config import config_dir
 
 from .helpers import load_script, rule
 
@@ -429,3 +433,116 @@ def test_incomplete_lookup_with_no_hits_is_incomplete_not_not_found(
     code, out = run(capsys, "--recipients", str(lst), "--text", "hi")
     assert code == 3 and out["sent"] is False and sends(fake_line) == []
     assert out["unresolved"][0]["status"] == "incomplete"
+
+
+# ---------------------------------------------------------------- attachment policy
+
+
+@pytest.fixture
+def to_alice_and_bob(tmp_path):
+    path = tmp_path / "two.txt"
+    path.write_text(ALICE + "\n" + BOB + "\n", encoding="utf-8")
+    return path
+
+
+def write_config(text):
+    path = config_dir() / "config.toml"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+
+
+def test_blocked_attachment_exits_2_without_resolving_or_sending(
+    fake_line, recipients, tmp_path, capsys
+):
+    secret = tmp_path / ".env"
+    secret.write_text("KEY=1", encoding="utf-8")
+    for extra in ([], ["--yes", "--plan", "000000000000"]):
+        code, out = run(
+            capsys, "--recipients", str(recipients), "--text", "hi", "--file", str(secret), *extra
+        )
+        assert code == 2 and out["status"] == "error"
+        assert out["error"]["kind"] == "attachment_blocked"
+        assert out["error"]["reason"] == "hidden_path"
+    assert fake_line.calls() == []
+
+
+@pytest.mark.parametrize(
+    "config",
+    [
+        '[attachments]\nallow_dirs = ["~/Downloads"]\n',
+        '[attachments]\nallowed_dirs = "~/Downloads"\n',
+        'allowed_dirs = ["~/Downloads"]\n',
+        "not toml [",
+    ],
+)
+def test_broken_settings_block_the_attachment_but_not_text(
+    fake_line, to_alice_and_bob, tmp_path, capsys, delays, config
+):
+    write_config(config)
+    attachment = tmp_path / "menu.pdf"
+    attachment.write_bytes(b"%PDF")
+    fake_line.scenario([rule(prefix=["send"], stdout=SENT)])
+    args = ["--recipients", str(to_alice_and_bob), "--text", "hi"]
+    code, out = run(capsys, *args, "--file", str(attachment))
+    assert code == 2 and out["error"]["reason"] == "config_invalid"
+    assert fake_line.calls() == []
+    code, out = go(capsys, *args)
+    assert code == 0 and len(sends(fake_line)) == 2
+
+
+def test_every_recipient_gets_the_approved_bytes_from_a_private_copy(
+    fake_line, to_alice_and_bob, tmp_path, capsys, monkeypatch
+):
+    attachment = tmp_path / "menu.pdf"
+    attachment.write_bytes(b"approved bytes")
+    approved = hashlib.sha256(b"approved bytes").hexdigest()
+    fake_line.scenario([rule(prefix=["send"], stdout=SENT)])
+    args = ["--recipients", str(to_alice_and_bob), "--file", str(attachment)]
+    _, dry = run(capsys, *args)
+    assert dry["file"] == {
+        "path": os.path.realpath(attachment),
+        "bytes": 14,
+        "sha256": approved,
+    }
+
+    resolve = broadcast.resolve_recipients
+
+    def swap_after_inspect(entries, config):
+        attachment.write_bytes(b"swapped  bytes")
+        return resolve(entries, config)
+
+    monkeypatch.setattr(broadcast, "resolve_recipients", swap_after_inspect)
+    monkeypatch.setattr(broadcast, "_sleep", lambda s: attachment.unlink())
+    code, out = run(capsys, *args, "--yes", "--plan", dry["plan"])
+    assert code == 0 and out["sent"] is True
+    assert out["file"]["path"] == os.path.realpath(attachment)  # the source, not the copy
+    calls = sends(fake_line)
+    assert [c["file_sha256"] for c in calls] == [approved, approved]
+    assert [c["file_name"] for c in calls] == ["menu.pdf", "menu.pdf"]
+    copies = {Path(c["args"][c["args"].index("--file") + 1]) for c in calls}
+    (copy,) = copies
+    assert copy != Path(os.path.realpath(attachment)) and not copy.parent.exists()
+
+
+def test_staging_failure_sends_nothing(
+    fake_line, to_alice_and_bob, tmp_path, capsys, monkeypatch, delays
+):
+    attachment = tmp_path / "menu.pdf"
+    attachment.write_bytes(b"%PDF")
+    fake_line.scenario([rule(prefix=["send"], stdout=SENT)])
+    args = ["--recipients", str(to_alice_and_bob), "--text", "hi", "--file", str(attachment)]
+    _, dry = run(capsys, *args)
+
+    def full(*a, **k):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(broadcast.attach.tempfile, "TemporaryDirectory", full)
+    code, out = run(capsys, *args, "--yes", "--plan", dry["plan"])
+    assert code == 1 and out["sent"] is False
+    assert out["error"]["kind"] == "attachment_staging_failed"
+    assert sends(fake_line) == []  # not even the text part
+
+
+def test_empty_file_argument_is_not_silently_dropped(fake_line, recipients, capsys):
+    code, out = run(capsys, "--recipients", str(recipients), "--text", "hi", "--file", "")
+    assert code == 2 and "empty" in out["error"]["message"] and fake_line.calls() == []

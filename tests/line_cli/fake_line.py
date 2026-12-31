@@ -6,10 +6,12 @@ Scenario: {"rules": [{"args": [...] | "prefix": [...], "responses": [
               {"exit": 0, "stdout": <str|json>, "stderr": "", "sleep": 0}]}]}
 A response may carry `"write": {"b64": "<base64>", "pad": N}` to create the `--output` file
 (exclusively, like the real CLI) with those bytes followed by N zero bytes.
-The last response of a rule repeats. Every call is appended to `<scenario>.log`.
+The last response of a rule repeats. Every call is appended to `<scenario>.log`; for `--file` /
+`--image` the entry also has `file_name` and `file_sha256` of what was readable at call time.
 """
 
 import base64
+import hashlib
 import json
 import os
 import sys
@@ -25,7 +27,15 @@ def main() -> int:
     stdin = sys.stdin.buffer.read().decode("utf-8", errors="replace")
 
     with open(scenario_path + ".log", "a", encoding="utf-8") as log:
-        log.write(json.dumps({"args": raw_args, "stdin": stdin}, ensure_ascii=False) + "\n")
+        entry = {"args": raw_args, "stdin": stdin}
+        for flag in ("--file", "--image"):
+            if flag in raw_args[:-1]:
+                sent = raw_args[raw_args.index(flag) + 1]
+                entry["file_name"] = os.path.basename(sent)
+                if os.path.isfile(sent):
+                    with open(sent, "rb") as handle:
+                        entry["file_sha256"] = hashlib.sha256(handle.read()).hexdigest()
+        log.write(json.dumps(entry, ensure_ascii=False) + "\n")
 
     state_path = scenario_path + ".state"
     try:

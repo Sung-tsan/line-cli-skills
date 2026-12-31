@@ -30,7 +30,10 @@ broadcast.py --recipients FILE (--text TEXT | --stdin) [--file PATH] --yes --pla
 - The text comes from `--text` or stdin; trailing newlines (the one a heredoc adds) are removed, and
   the `text` in the output is exactly what will be sent. At most 10,000 UTF-16 units. `--file` adds
   an attachment (up to 20 MiB). `line send` takes either text or a file, so with both the text is
-  sent first and the file second (`steps_per_recipient`).
+  sent first and the file second (`steps_per_recipient`). The file must pass the attachment policy
+  (safety.md, "Local files as attachments"): a refusal is `attachment_blocked`, exit `2`, before
+  any lookup. The output's `file` is `path` (resolved), `bytes` and `sha256`; every recipient gets
+  a private temporary copy of exactly those bytes.
 - **Dry run (default)**: resolves every entry with the same logic as `lineq.py resolve`, with one
   difference: a lone partial-name match is not accepted (`inexact`), because a bulk send should not
   rest on a guess. A name whose lookup was **incomplete** (a search failed, which happens on some
@@ -42,8 +45,9 @@ broadcast.py --recipients FILE (--text TEXT | --stdin) [--file PATH] --yes --pla
   `incomplete`), `duplicates[]`, the
   `text`, the `file`, `delay_seconds` and `plan`. Nothing is sent, and no `send` is ever run.
 - Exit codes: `0` all resolved (dry run) or everything sent, `1` a send failed or `line` itself
-  failed during lookup, `2` usage (bad list, empty or too long text, missing file, more than
-  `--max-recipients`, default 50), `3` something to decide (ambiguous / inexact entries, or the plan
+  failed during lookup (or the file's temporary copy could not be written:
+  `attachment_staging_failed`, nothing sent), `2` usage (bad list, empty or too long text, missing file, more than
+  `--max-recipients`, default 50) or a refused file, `3` something to decide (ambiguous / inexact entries, or the plan
   changed), `4` every unresolved entry matched nothing.
 - **`--yes` sends.** Without `--yes` it never sends. It resolves again, refuses (exit `3`, nothing
   sent) if anything is unresolved, and also if the list or text changed since the dry run.

@@ -27,11 +27,14 @@ ARCHIVE_ENV = "LINE_SKILL_ARCHIVE"
 
 DOWNLOAD_TYPES = ("image", "video", "audio", "file")
 DEFAULT_MAX_BYTES = 20 * 1024 * 1024  # 20971520, the CLI's default attachment limit
-KNOWN_KEYS = {"line_path", "archive_root", "download", "render", "watch"}
+KNOWN_KEYS = {"line_path", "archive_root", "download", "render", "watch", "attachments"}
 KNOWN_RENDER_KEYS = {"quiet_gap_days"}
 DEFAULT_QUIET_GAP_DAYS = 3
 KNOWN_DOWNLOAD_KEYS = {"types", "max_bytes", "line_emoji"}
 KNOWN_WATCH_KEYS = {"vip_chats", "archive_chats"}
+KNOWN_ATTACHMENT_KEYS = {"allowed_dirs"}
+# Misspellings that would otherwise drop a folder restriction with only a warning.
+ATTACHMENT_TYPOS = {"attachment", "allowed_dirs"}
 
 
 class ConfigError(ValueError):
@@ -107,6 +110,9 @@ class Config:
     download_line_emoji: bool = True
     watch_vip_chats: tuple[str, ...] = ()  # chat names or full IDs; never secrets
     watch_archive_chats: tuple[str, ...] = ()  # chats watch.py may archive (besides archived ones)
+    attachment_allowed_dirs: tuple[Path, ...] | None = None  # None: any folder; (): none
+    attachments_error: str | None = None  # set: no attachment may be sent
+    config_archive_root: Path | None = None  # `archive_root` as written, even if overridden
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -124,6 +130,12 @@ class Config:
             "watch": {
                 "vip_chats": list(self.watch_vip_chats),
                 "archive_chats": list(self.watch_archive_chats),
+            },
+            "attachments": {
+                "allowed_dirs": None
+                if self.attachment_allowed_dirs is None
+                else [str(p) for p in self.attachment_allowed_dirs],
+                "error": self.attachments_error,
             },
             "warnings": list(self.warnings),
         }
@@ -153,6 +165,30 @@ def _str_key(raw: Mapping[str, Any], key: str, where: Path) -> str | None:
     if not isinstance(value, str) or not value.strip():
         raise ConfigError(f"{where}: `{key}` must be a non-empty string")
     return value.strip()
+
+
+def _parse_attachments(
+    raw: Mapping[str, Any], where: Path
+) -> tuple[tuple[Path, ...] | None, str | None]:
+    """``(allowed_dirs, error)``. Never raises: a ConfigError would drop the whole file, and with
+    it ``archive_root``. The error only stops attachments from being sent."""
+    typos = sorted(set(raw) & ATTACHMENT_TYPOS)
+    if typos:
+        return None, f"{where}: `{typos[0]}` is not a setting; use `[attachments] allowed_dirs`"
+    table = raw.get("attachments", {})
+    if not isinstance(table, dict):
+        return None, f"{where}: `attachments` must be a table"
+    unknown = sorted(set(table) - KNOWN_ATTACHMENT_KEYS)
+    if unknown:
+        return None, f"{where}: unknown key `attachments.{unknown[0]}`"
+    if "allowed_dirs" not in table:
+        return None, None
+    entries = table["allowed_dirs"]
+    if not isinstance(entries, list) or not all(
+        isinstance(v, str) and v.strip() and "\0" not in v for v in entries
+    ):
+        return None, f"{where}: `attachments.allowed_dirs` must be a list of folder paths"
+    return tuple(_expand(v.strip(), where.parent) for v in entries), None
 
 
 def load_config(env: Mapping[str, str] | None = None, os_name: str | None = None) -> Config:
@@ -218,6 +254,10 @@ def load_config(env: Mapping[str, str] | None = None, os_name: str | None = None
             raise ConfigError(f"{cfg_path}: `watch.{key}` must be a list of non-empty strings")
         chat_lists[key] = tuple(dict.fromkeys(v.strip() for v in raw_list))  # de-duplicate
 
+    allowed_dirs, attachments_error = _parse_attachments(raw, cfg_path)
+    if attachments_error:
+        warnings.append(f"{attachments_error} (no attachment can be sent)")
+
     env_archive = (env.get(ARCHIVE_ENV) or "").strip()
     cfg_archive = _str_key(raw, "archive_root", cfg_path)
     if env_archive:
@@ -240,6 +280,9 @@ def load_config(env: Mapping[str, str] | None = None, os_name: str | None = None
         download_line_emoji=line_emoji,
         watch_vip_chats=chat_lists["vip_chats"],
         watch_archive_chats=chat_lists["archive_chats"],
+        attachment_allowed_dirs=allowed_dirs,
+        attachments_error=attachments_error,
+        config_archive_root=_expand(cfg_archive, cfg_path.parent) if cfg_archive else None,
     )
 
 

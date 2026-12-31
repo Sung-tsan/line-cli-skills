@@ -9,6 +9,18 @@ Targets line-cli v0.9.2 (was v0.9.0). The installer scripts are byte-identical f
 v0.9.2 (compared in a local upstream clone), so the pinned SHA-256 hashes did not change; `setup.py`
 now pins v0.9.2 (and also knows v0.9.1). Nothing was run live on v0.9.2.
 
+### Security
+- `broadcast.py --file` now refuses (`attachment_blocked`, exit 2) symlinks and hard links, hidden
+  files and folders, key, password and session files (also by content for private keys), system and
+  application-data folders, network loopback shares, and this skill's archive (downloaded media
+  included), settings and data folder. Every recipient gets a private temporary copy of exactly the
+  bytes that were hashed for the plan. The dry run's `file` gains `sha256` and shows the resolved
+  path; plan hashes are unchanged.
+- New optional `config.toml` table `[attachments] allowed_dirs`. A mistake in it refuses every
+  attachment (`config_invalid`) without affecting the other settings.
+- This is defence in depth against a one-step tricked send, not a boundary: an agent with a shell
+  can copy a file elsewhere. `lineq.py run -- send --file/--image` is not covered by this change.
+
 ### Fixed
 - The oversized-attachment error reworded in line v0.9.1 is classified as `attachment_too_large`
   again, so a sync records it as too large instead of asking for the file on every run. The error
