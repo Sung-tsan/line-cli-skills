@@ -5,7 +5,7 @@ license: MIT
 compatibility: Requires the `line` binary from kongesque/line-cli (the skill can install it) and Python 3.11+. Windows, macOS and Linux.
 metadata:
   upstream: https://github.com/kongesque/line-cli
-  line-cli-version: v0.9.0
+  line-cli-version: v0.9.2
 ---
 
 # line-cli
@@ -168,8 +168,16 @@ still be fetched once (line looks it up in up to 10 pages / 1000 messages / 30 s
 the folder must exist):
 `python "<SKILL_DIR>/scripts/lineq.py" run -- download CHAT_ID --message MESSAGE_ID --output PATH --json`
 Give the file an extension that matches `content_type` (1 image `.jpg`, 2 video `.mp4`,
-3 audio `.m4a`, 14 file: use `file_name`). Limit 20 MiB; expired, too large and external-link
-attachments fail with a specific error kind ([references/errors.md](references/errors.md)).
+3 audio `.m4a`, 14 file: use `file_name`). The default limit is 20 MiB; expired, too large and
+external-link attachments fail with a specific error kind
+([references/errors.md](references/errors.md)).
+
+A file over 20 MiB is downloaded only when the user asks for it, to a new path the user agreed to,
+with `--max-size` (up to 1GiB) and longer time limits for both `line` and lineq:
+`python "<SKILL_DIR>/scripts/lineq.py" run --timeout 660 -- download CHAT_ID --message MESSAGE_ID --output PATH --max-size 200MiB --timeout 10m --json`
+Tell the user that this copy is outside the archive (`messages.md` still marks the attachment too
+large) and that an interrupted download can leave a `.line-download-*` or other temporary file next
+to the destination.
 
 Downloaded media is private chat data. Keep it out of any git repository and tell the user where
 it is. Do not send it to third-party services.
@@ -204,6 +212,14 @@ for real. Never use `line read` just to "clear" unread counts; list unread chats
    - File: `run --yes -- send CHAT_ID --file PATH --json` (generic file, up to 20 MiB). File
      encryption support is checked separately from text, so a chat can take encrypted text but
      fail a file with `encryption_required`.
+   - Picture: send it with `--file` by default. Use `run --yes -- send CHAT_ID --image PATH --json`
+     only when the user wants it shown inline in the chat. Before approval, say that `line`
+     re-encodes it (JPEG, at most about 1280x1280 in area, metadata removed), so what arrives is not
+     the original file. `--image` cannot be combined with text, a file, a reply or mentions. It
+     works in end-to-end encrypted chats since line v0.9.2; this skill has not tried it live. If it
+     fails with `encryption_required` saying LINE expects an encrypted image, `--allow-non-e2ee`
+     does not help: offer to send it with `--file`, after a new approval. A failed send is never
+     retried; check the history first.
    - Reaction: `run --yes -- react CHAT_ID --message MESSAGE_ID --reaction like --json`
      (`like love laugh surprise sad angry`; `--remove` instead of `--reaction` removes yours).
    - Unsend: `run --yes -- unsend CHAT_ID --message MESSAGE_ID --json`. Irreversible, own messages
@@ -223,7 +239,7 @@ for real. Never use `line read` just to "clear" unread counts; list unread chats
 
 Sending works (verified live on v0.4.0: text to a direct chat; on v0.5.0: text, a mention after an
 emoji, @All and a reply to an older message in a group; on v0.9.0: text to a group; all end-to-end
-encrypted). v0.9.0 fixes the older upstream failure where `send` to a contact whose LINE app uses an
+encrypted; nothing has been run live on v0.9.2, the pinned release). v0.9.0 fixes the older upstream failure where `send` to a contact whose LINE app uses an
 older Letter Sealing key version failed with a generic "request failed" (not re-tested against such
 a peer). If a send still fails that way, tell the user it was NOT sent, do not retry, and suggest
 sending from the LINE app ([references/errors.md](references/errors.md), "Known upstream bugs").

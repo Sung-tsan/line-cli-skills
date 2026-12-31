@@ -1,7 +1,8 @@
 """Attachment download for the archive: names, extensions, magic bytes (stdlib only).
 
 Downloads go through ``line download CHAT --message ID --output PATH --json``. The CLI never
-overwrites an existing path and only handles image/video/audio/file messages up to 20 MiB.
+overwrites an existing path and only handles image/video/audio/file messages,
+up to the CLI's default limit of 20 MiB (the skill never passes ``--max-size``).
 """
 
 from __future__ import annotations
@@ -24,7 +25,7 @@ DEFAULT_EXT = {1: ".jpg", 2: ".mp4", 3: ".m4a"}
 LABEL = {"image": "Image", "video": "Video", "audio": "Audio", "file": "File"}
 
 # Failure reasons that are final (retrying cannot help) vs worth another attempt next sync.
-UPSTREAM_CAP_BYTES = 20 * 1024 * 1024  # the CLI refuses anything larger
+UPSTREAM_CAP_BYTES = 20 * 1024 * 1024  # the CLI's default limit; larger is refused
 PERMANENT = {"expired", "external", "too_large", "auth_failed"}
 _REASON_BY_KIND = {
     "attachment_expired": "expired",

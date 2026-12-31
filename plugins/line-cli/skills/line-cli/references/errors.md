@@ -1,6 +1,6 @@
 # line-cli exit codes and error messages
 
-Matches line-cli v0.9.0 (checked 2026-12-21 against the v0.9.0 source and docs; the skill's own
+Matches line-cli v0.9.2 (checked 2026-12-31 against the v0.9.2 source and docs; the skill's own
 classification of these strings is covered by tests)
 
 Upstream sources: `cmd/line/signals.go:51-77` (exit mapping), `internal/session/storage_control.go:76-152`
@@ -115,6 +115,8 @@ message list and inform the user. Do not resend the file as a new message until 
 | `--output - cannot be combined with --json; ...` | 1 | Choose binary stdout or JSON, not both. |
 | `refusing to write binary data to a terminal; use --output PATH or pipe stdout to another command` | 1 | Use `--output PATH` or pipe to a consumer. |
 | `attachment must be a regular file no larger than 20 MiB` | 1 | Wrong file type or too large. Not sent. |
+| `This attachment is N bytes (M MiB), larger than the limit of 20971520 bytes (20 MiB).` (v0.9.1+, `attachment_too_large`) | 1 | Over the size limit. Nothing was sent. |
+| `--max-size needs ...` / `--max-size cannot be more than 1GiB` / `--max-size must be at least 1 byte` | 1 | Kind `usage`. Fix the value; `--max-size` needs `--output PATH`. |
 | `attachment needs a valid file name without path separators or control characters` | 1 | Rename the file. |
 | `open attachment: ...` | 1 | Path does not exist or cannot be read. |
 
@@ -123,7 +125,8 @@ message list and inform the user. Do not resend the file as a new message until 
 | Stderr message (abridged) | Exit | What to do |
 | --- | --- | --- |
 | `This chat doesn't support end-to-end encryption for this message/file. Nothing was sent. This send requires E2EE. ...` (`encryption_required`) | 1 | Nothing was sent: the skill passed `--require-e2ee` and LINE reports no E2EE for this chat (text and files are checked separately). Tell the user that LINE could read the message if it goes out without E2EE; only after an explicit yes run it once with `lineq.py run --yes --allow-non-e2ee -- send ...` (`broadcast.py --allow-non-e2ee` for a broadcast, which needs a new dry run). |
-| `encrypted_image_unavailable` | 1 | `send --image` with encryption is disabled upstream. Nothing was sent. Use `--file` instead. |
+| `LINE expects an encrypted image in this chat, but reports no Letter Sealing key for it. Nothing was sent.` (v0.9.2+, `encryption_required`) | 1 | Nothing was sent. `--allow-non-e2ee` does not help. Offer to send the picture with `--file`, after a new approval. |
+| `encrypted_image_unavailable` (v0.9.0 and earlier) | 1 | Encrypted `send --image` was disabled upstream. Nothing was sent. Use `--file` instead. |
 | `contact is blocked on LINE; unblock them on your phone before sending` | 1 | Nothing was sent. The user must unblock on the phone. |
 | `could not verify blocked contacts; message was not sent` | 1 | Nothing was sent. Treat as a read failure; ask before retrying the send. |
 | `could not prepare encrypted message; nothing was sent; check chat membership and Letter Sealing keys` | 1 | Nothing was sent. Tell the user about the key or membership problem. |
@@ -157,7 +160,9 @@ message list and inform the user. Do not resend the file as a new message until 
 | `download supports image, video, audio, and file messages only` | 1 | Not an attachment. Choose a message with status `attachment`. |
 | `downloads from external media URLs are not supported` (v0.5.0 only) | 1 | Since v0.8.0 non-encrypted external `DOWNLOAD_URL` media can be downloaded; see the next three rows. |
 | `encrypted attachments cannot use an external media URL` / `external media URL is blocked by network safety policy` / `external media download failed ...` / `... exceeded the redirect limit` | 1 | Kind `attachment_external`. The attachment is never fetched unencrypted or from a private address. Tell the user. |
-| `attachment exceeds the CLI limit of 20 MiB` | 1 | Too large for the CLI. |
+| `This attachment is N bytes (M MiB), larger than the limit of ... MiB).` / `This album preview is larger than the limit of ...` (v0.9.1+) | 1 | Kind `attachment_too_large`; nothing was saved. The archive records it and does not ask again. Only if the user asks, download it to a new path with `--max-size` (not for album previews). |
+| `attachment exceeds the CLI limit of 20 MiB` (v0.9.0 and earlier) | 1 | Too large for the CLI. |
+| `Could not write the downloaded file; check the folder's free space and permissions.` | 1 | Local write failed. Report; check free space and the folder. |
 | `attachment is no longer available from LINE` | 1 | Object expired or removed. Tell the user. |
 | `LINE is still processing this attachment; try again later` | 1 | Retry later. Downloads are reads, so a retry is allowed. |
 | `attachment authentication failed; no data was output` | 1 | Integrity check failed. Do not use the data. Report. |
@@ -224,6 +229,9 @@ the matching code. Read `reason` in that object (see json-schema.md).
 | `The update was installed, but its durability could not be confirmed; run line version to check the installed version` | 1 (inferred, unverified) | Run `line version` before doing anything else. This error is not a `session` storage error, so `StorageReason` should classify it as `storage_error` (exit 1). |
 | `updated_unconfirmed` status in `--json` | 1 (inferred, unverified) | Same as above. |
 | Windows: `status` `update_available`, `can_self_update` false | 0 | The CLI does not replace itself on Windows. Give the user the printed PowerShell command to run after this exits. |
+
+A failed QR login may also print `Diagnostic: login keychain (...)` (v0.9.1+): a fixed reason that is
+safe to share. The skill does not surface login output, so ask the user to read it in their terminal.
 
 ## Known upstream bugs
 

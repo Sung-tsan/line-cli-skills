@@ -1,12 +1,12 @@
 # line-cli command reference
 
-Matches line-cli v0.9.0 (checked 2026-12-21 against docs/CLI.md, docs/JSON.md and the source at the
-v0.9.0 tag; read paths also run live on v0.9.0)
+Matches line-cli v0.9.2 (checked 2026-12-31 against docs/CLI.md, docs/JSON.md and the source at the
+v0.9.2 tag; read paths were run live on v0.9.0, nothing was run live on v0.9.2)
 
 Source paths are relative to the upstream repo [kongesque/line-cli](https://github.com/kongesque/line-cli).
 Source line numbers were taken from a v0.4.0 checkout (`d3e79ff`); later releases moved code
 around, so treat them as pointers, not exact lines. Options added since cite docs/CLI.md sections.
-Commands and options new in v0.6.0-v0.9.0 are collected in "New since v0.5.0" below.
+Commands and options new in v0.6.0-v0.9.2 are collected in "New since v0.5.0" below.
 
 ## Contents
 
@@ -236,10 +236,15 @@ All forms also take `--show-ids` and `--timeout DURATION`.
   files.go:25). The sent name is `filepath.Base(PATH)`; the name must not contain `/` or `\`
   or control characters (files.go:50-57). Images, video, and audio are sent as ordinary files
   (docs/CLI.md:249-250). Stickers and specialized media cannot be sent.
-- `--image` (path, v0.5.0): native still JPEG/PNG (converted to JPEG, metadata removed, at most
-  1280x1280). **Encrypted native images are disabled** (`encrypted_image_unavailable`), so this only
-  works where LINE explicitly allows non-E2EE images, and live delivery is unverified upstream.
-  No replies, mentions or text with it. Prefer `--file` for images.
+- `--image` (path, v0.5.0; encrypted chats since v0.9.2): still JPEG/PNG shown inline, at most
+  20 MiB, 40 million pixels and 16384 pixels per side. `line` applies the EXIF orientation, removes
+  metadata, fills transparency with white and converts to JPEG at quality 60, at most 1280x1280
+  pixels in area, renamed `.jpg`: the bytes delivered are not the file's bytes. In an encrypted chat
+  the same encrypted JPEG is uploaded as image and as preview; if LINE expects an encrypted image
+  but reports no Letter Sealing key, nothing is sent (`encryption_required`), with or without
+  `--require-e2ee`. Upstream reports live checks in one 1:1 chat and one group; this skill has not
+  run it live. No replies, mentions, text or prompted chat with it. Prefer `--file` for images
+  unless the user wants the picture inline (docs/CLI.md "Native images").
 - `--reply-to` (string): numeric message ID. v0.5.0 verifies that the target is in this chat
   before any upload or send, looking back at most 10 pages / 1000 messages / 30 s
   (`message_not_found`, `lookup_incomplete`, `deadline_exceeded`; docs/CLI.md "Download or change
@@ -302,7 +307,7 @@ line unsend [CHAT] --message MESSAGE_ID [--json]
 ## download
 
 ```
-line download [CHAT] --message MESSAGE_ID --output PATH [--json]
+line download [CHAT] --message MESSAGE_ID --output PATH [--max-size SIZE] [--json]
 line download CHAT --message MESSAGE_ID --output - | consumer
 ```
 
@@ -315,13 +320,19 @@ line download CHAT --message MESSAGE_ID --output - | consumer
   - `-` writes the raw bytes to stdout. Refused when stdout is a terminal
     (download.go:169-171). Cannot be combined with `--json` (download.go:166-168).
 - `--json` (bool): JSON summary `{path, bytes, message_id}` (download.go:151-157).
-- Supported types: image (1), video (2), audio (3), file (14), each at most 20 MiB
-  (files.go:28-43, 160-162). Default command deadline 2 minutes (`--timeout` overrides it).
+- `--max-size SIZE` (v0.9.1): with `--output PATH` only, raises the limit up to 1GiB (a whole
+  number with an optional unit KB, MB, GB, KiB, MiB or GiB, e.g. `200MiB`). The file is streamed
+  to temporary files next to PATH; an encrypted one needs free space for about twice its size. Raise
+  `--timeout` too, and lineq's own `run --timeout SECONDS` (default 150 s for a download). The
+  skill's archive (`sync.py`, `watch.py`) never passes it.
+- Supported types: image (1), video (2), audio (3), file (14), each at most 20 MiB unless
+  `--max-size` is given. Over the limit: `attachment_too_large`. `--output -` and Album previews
+  stay at 20 MiB. Default command deadline 2 minutes (`--timeout` overrides it).
 - `--preview N` (v0.8.0): download Album preview thumbnail N (1-based, default 1) of a same-chat
   Album post (`content.post.preview_count > 0` in `messages --details --json`).
 - Non-encrypted messages with an external `DOWNLOAD_URL` (official-account or CDN media) are
   downloaded since v0.8.0 over a locked-down connection (public addresses only, standard ports, at
-  most 3 redirects, 20 MiB, no LINE credentials sent). Encrypted ones are rejected. Notes and other
+  most 3 redirects, the same size limit, no LINE credentials sent). Encrypted ones are rejected. Notes and other
   content types have status `unsupported` (`unsupported_content`).
 - Encrypted media is authenticated before any byte is written (files.go:233-238).
 - Reading or downloading never registers a group key (docs/CLI.md:287).
@@ -407,6 +418,15 @@ line completion bash|zsh|fish|powershell
 - Naming a chat (all commands): only a unique exact name (case-insensitive) resolves. Without a
   terminal, a name that matches nothing or several fails and lists up to five similar names with
   full IDs; a similar name is never used automatically.
+
+New in v0.9.1-v0.9.2 (no new commands):
+
+- `download --max-size` (see "download"); oversize errors are now worded
+  `... larger than the limit of N bytes (M MiB).`
+- `send --image` works in end-to-end encrypted chats (see "send").
+- Fixes: group messages that could not be decrypted when two keys shared a key ID (a later sync
+  upgrades the archived `decryption_failed` records it fetches again), and QR login over LEGY failing
+  with `local setup failed` on a repeated key. Saved sessions keep working.
 
 ## auth status
 

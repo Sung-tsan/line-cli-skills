@@ -1,6 +1,6 @@
 # Local archive and sync.py
 
-Matches line-cli v0.9.0 (checked 2026-12-21 against the v0.9.0 docs and source)
+Matches line-cli v0.9.2 (checked 2026-12-31 against the v0.9.2 docs and source)
 
 `line` keeps no message history; it serves the chat's available history in pages of at most 100
 (`messages --page --json`). `sync.py` builds the history on the user's machine: it pages back from
@@ -234,7 +234,8 @@ archive_chats = ["Family"]                    # watch.py may also archive these 
 [watch.md](watch.md). Without `archive_chats`, `watch.py` stores only chats that already have an
 archive folder.
 
-`max_bytes` cannot raise the CLI's own 20 MiB cap; it can only lower it. A file over the limit is
+`max_bytes` cannot raise the CLI's default 20 MiB limit (the archive never passes `--max-size`);
+it can only lower it. A file over the limit is
 removed again after download and recorded as `too_large`; raising the limit later retries it while
 it is still inside the range a later sync fetches (at least the latest 100 messages).
 
@@ -275,7 +276,8 @@ read), `new_files[]`
 - A first sync reads only the latest 100 messages unless `--backfill` is given. LINE serves only
   the history still available to this client: neither full history nor a fixed retention period
   is guaranteed, and some old encrypted messages may be unreadable.
-- Attachments: 20 MiB each; expired ones and ones stored behind external URLs cannot be downloaded.
+- Attachments: 20 MiB each (the CLI's default; the archive never uses `--max-size`); expired ones
+  and encrypted ones stored behind external URLs cannot be downloaded.
 - **Gap**: paging stopped before it reached the archive (`--max-pages` was reached, or an older
   page failed) while LINE still had older history, so messages in between were not fetched:
   `gap_possible: true`, a gap marker in `messages.md`, an entry in `state.json`, and `gap` in the

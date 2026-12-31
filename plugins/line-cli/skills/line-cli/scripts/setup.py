@@ -43,14 +43,23 @@ EXIT_OK, EXIT_FAIL, EXIT_USAGE, EXIT_USER = 0, 1, 2, 3
 
 # SHA-256 of scripts/install-release.{ps1,sh} at the pinned tag (git show TAG:path | sha256sum).
 # Re-compute both whenever LINE_CLI_VERSION is bumped.
-# The two installer scripts are byte-identical from v0.4.0 through v0.9.0 (checked with git show).
+# The two installer scripts are byte-identical from v0.4.0 through v0.9.2 (checked with git show).
 _INSTALLER_SHA256 = {
     "install-release.ps1": "7bf73c2db8d8c5e2156d58b69ddc897446dd8775019057362803679c4c47e2f9",
     "install-release.sh": "8a515241793147330c1c491f65271dee034c6bfe8184de3b4ce5b015b7bceb92",
 }
 PINNED_SCRIPT_SHA256 = {
     tag: dict(_INSTALLER_SHA256)
-    for tag in ("v0.9.0", "v0.8.0", "v0.7.0", "v0.6.0", "v0.5.0", "v0.4.0")
+    for tag in (
+        "v0.9.2",
+        "v0.9.1",
+        "v0.9.0",
+        "v0.8.0",
+        "v0.7.0",
+        "v0.6.0",
+        "v0.5.0",
+        "v0.4.0",
+    )
 }
 MAX_SCRIPT_BYTES = 256 * 1024
 TAG_RE = re.compile(r"^v\d+\.\d+\.\d+$")

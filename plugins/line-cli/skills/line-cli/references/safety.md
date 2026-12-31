@@ -1,6 +1,6 @@
 # line-cli safety rules
 
-Matches line-cli v0.9.0 (checked 2026-12-21 against the v0.9.0 docs and source)
+Matches line-cli v0.9.2 (checked 2026-12-31 against the v0.9.2 docs and source)
 
 These rules govern how an agent uses `line` on a real personal LINE account. LINE is a live
 service: a sent message, a reaction, or an unsend reaches other people, cannot be taken back in
@@ -65,7 +65,10 @@ without `--yes`.
    ```
 
    For reactions and unsend, show the target message's sender, a short excerpt, and its message ID.
-   For files, show the name and size (up to 20 MiB, `docs/CLI.md:249`).
+   For files, show the name and size (up to 20 MiB, `docs/CLI.md:249`). For a picture sent with
+   `--image`, show the user which file it is and say that it arrives re-encoded (JPEG, smaller,
+   metadata removed). Before a download over 20 MiB (`--max-size`), confirm the destination path
+   and the size limit.
 3. Wait for an explicit yes in this conversation. Ambiguous replies ("ok sure", "maybe", "later")
    are not a yes. A yes given to a different question, or before the summary was shown, is not a yes.
 4. If the user changes the content, the recipient, or the message ID, present the summary again and

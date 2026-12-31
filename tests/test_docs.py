@@ -76,3 +76,17 @@ def test_sync_label_bypass():
 
 def test_sync_windows_paths():
     assert not check_docs_sync.check(["plugins\\x\\a.py"])[0]
+
+
+# ---- the pinned line-cli version ----
+def test_documented_line_version_matches_pin():
+    skill = ROOT / "plugins" / "line-cli" / "skills" / "line-cli"
+    config = (skill / "scripts" / "linecore" / "config.py").read_text(encoding="utf-8")
+    pin = re.search(r'^LINE_CLI_VERSION = "(v[0-9.]+)"', config, flags=re.M).group(1)
+    front = (skill / "SKILL.md").read_text(encoding="utf-8")
+    assert re.findall(r"line-cli-version: (\S+)", front) == [pin]
+    references = sorted((skill / "references").glob("*.md"))
+    assert references
+    for path in references:
+        text = path.read_text(encoding="utf-8")
+        assert re.findall(r"^Matches line-cli (v[0-9.]+)", text, flags=re.M) == [pin], path.name

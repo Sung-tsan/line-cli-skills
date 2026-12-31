@@ -535,3 +535,37 @@ def test_old_line_without_read_only_gets_an_update_hint(fake_line):
 def test_read_only_args_helper():
     assert runner.read_only_args(["watch", "--json"]) == ["--read-only", "watch", "--json"]
     assert runner.read_only_args(["--read-only", "watch"]) == ["--read-only", "watch"]
+
+
+@pytest.mark.parametrize(
+    ("stderr", "kind", "in_hint"),
+    [
+        (
+            "line: This attachment is 31457280 bytes (30 MiB), larger than the limit of "
+            "20971520 bytes (20 MiB). Use --output PATH with --max-size to allow up to 1 GiB.",
+            "attachment_too_large",
+            "20 MiB",
+        ),
+        (
+            "line: This album preview is larger than the limit of 20971520 bytes (20 MiB).",
+            "attachment_too_large",
+            "20 MiB",
+        ),
+        (
+            "line: LINE expects an encrypted image in this chat, but reports no Letter Sealing "
+            "key for it. Nothing was sent.",
+            "encryption_required",
+            "--file",
+        ),
+        (
+            "line: --max-size needs --output PATH; --output - is limited to 20 MiB",
+            "usage",
+            "help download",
+        ),
+        ("line: --max-size cannot be more than 1GiB", "usage", "help download"),
+    ],
+)
+def test_classify_error_v092_messages(stderr, kind, in_hint):
+    err = runner.classify_error(1, stderr, mutation=False, command="download")
+    assert (err.kind, err.retryable) == (kind, False)
+    assert in_hint in err.hint

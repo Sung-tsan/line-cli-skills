@@ -1,6 +1,6 @@
 # broadcast.py and watch.py
 
-Matches line-cli v0.9.0 (checked 2026-12-21 against the v0.9.0 docs and source)
+Matches line-cli v0.9.2 (checked 2026-12-31 against the v0.9.2 docs and source)
 
 Two scripts built on the same primitives as `sync.py`: `broadcast.py` sends one message to many
 chats (dry run first), `watch.py` keeps the archive live from `line watch` and notifies for VIP

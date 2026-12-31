@@ -344,16 +344,32 @@ _STDERR_RULES: tuple[tuple[str, str, bool, str | None], ...] = (
         "LINE is still processing the attachment; try again later.",
     ),
     (
-        "exceeds the cli limit of 20 mib",
+        "exceeds the cli limit of 20 mib",  # v0.9.0 and earlier
         "attachment_too_large",
         False,
-        "The CLI handles attachments up to 20 MiB only.",
+        "The CLI handles attachments up to 20 MiB.",
     ),
+    (
+        "larger than the limit of",  # v0.9.1+
+        "attachment_too_large",
+        False,
+        "Over the CLI size limit (20 MiB by default). Nothing was saved or sent.",
+    ),
+    # After the size rule above: the oversize message also mentions --max-size.
+    ("--max-size", "usage", False, "Check the flags with `line help download`."),
     (
         "utf-16 units",
         "message_too_long",
         False,
         "Text is limited to 10,000 UTF-16 units.",
+    ),
+    (
+        "expects an encrypted image",  # v0.9.2+
+        "encryption_required",
+        False,
+        "Nothing was sent. LINE expects an encrypted picture here but has no key for it; "
+        "--allow-non-e2ee does not help. Offer to send it as a file (--file), after a new "
+        "approval.",
     ),
     (
         "this send requires e2ee",

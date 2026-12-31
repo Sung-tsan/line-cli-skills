@@ -1,6 +1,6 @@
 # line-cli JSON output schema
 
-Matches line-cli v0.9.0 (checked 2026-12-21 against the v0.9.0 docs and source); no JSON field changed
+Matches line-cli v0.9.2 (checked 2026-12-31 against the v0.9.2 docs and source); no JSON field changed
 since v0.5.0
 
 All `--json` output goes to stdout as one JSON document (pretty-printed, 2-space indent),
@@ -333,7 +333,10 @@ From `internal/cli/display.go:18-27` (labels) and `internal/messaging/files.go:2
 | other | unknown | `unsupported` | No |
 
 Downloadable = `status` `attachment`. Images, video, audio, and files are downloadable up to
-20 MiB, and only if the message has no external `DOWNLOAD_URL`.
+20 MiB by default, or up to 1 GiB with `download --max-size` (v0.9.1), in which case the
+download summary's `bytes` can exceed 20971520. Encrypted messages with an external
+`DOWNLOAD_URL` are never downloaded. With structured errors, a `send --image` to an encrypted
+chat records the steps `attachment_upload`, `preview_upload`, `send` (v0.9.2).
 
 ## Error output with JSON
 

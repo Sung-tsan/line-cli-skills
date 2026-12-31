@@ -70,6 +70,7 @@ NOTHING_SENT = {
     "name_not_found",
     "watcher_running",
     "encryption_required",
+    "attachment_too_large",  # the CLI checks the size before any request
 }
 
 _sleep = time.sleep  # indirection so tests can run without waiting

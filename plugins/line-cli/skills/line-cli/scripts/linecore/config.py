@@ -18,7 +18,7 @@ from typing import Any
 
 # The line-cli release this skill's references/ were written against, and the tag the
 # installer is pinned to. Bump both together after re-checking docs/CLI.md upstream.
-LINE_CLI_VERSION = "v0.9.0"
+LINE_CLI_VERSION = "v0.9.2"
 LINE_CLI_REPO = "kongesque/line-cli"
 
 APP_DIRNAME = "line-skill"
@@ -26,7 +26,7 @@ CONFIG_FILENAME = "config.toml"
 ARCHIVE_ENV = "LINE_SKILL_ARCHIVE"
 
 DOWNLOAD_TYPES = ("image", "video", "audio", "file")
-DEFAULT_MAX_BYTES = 20 * 1024 * 1024  # 20971520, upstream's attachment cap
+DEFAULT_MAX_BYTES = 20 * 1024 * 1024  # 20971520, the CLI's default attachment limit
 KNOWN_KEYS = {"line_path", "archive_root", "download", "render", "watch"}
 KNOWN_RENDER_KEYS = {"quiet_gap_days"}
 DEFAULT_QUIET_GAP_DAYS = 3

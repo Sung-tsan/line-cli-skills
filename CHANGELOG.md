@@ -5,7 +5,19 @@ All notable changes to this project are documented here. Format based on
 
 ## [Unreleased]
 
+Targets line-cli v0.9.2 (was v0.9.0). The installer scripts are byte-identical from v0.4.0 to
+v0.9.2 (compared in a local upstream clone), so the pinned SHA-256 hashes did not change; `setup.py`
+now pins v0.9.2 (and also knows v0.9.1). Nothing was run live on v0.9.2.
+
 ### Fixed
+- The oversized-attachment error reworded in line v0.9.1 is classified as `attachment_too_large`
+  again, so a sync records it as too large instead of asking for the file on every run, and
+  `broadcast.py` reports that nothing was sent.
+- The v0.9.2 refusal `LINE expects an encrypted image ...` is classified as `encryption_required`
+  with its own hint (`--allow-non-e2ee` does not help), and `--max-size` errors as `usage`.
+- Docs: `send --image` works in end-to-end encrypted chats (re-encoded JPEG; `--file` stays the
+  default), and `download --max-size` can fetch files up to 1 GiB on request. The archive still
+  stops at 20 MiB.
 - Sender names no longer disappear from archives whose sender IDs changed with the login channel: a
   known name in `contacts.json` is never replaced by an empty lookup result. It is kept, marked
   `stale`, and asked again after a week (names of group members are still refreshed from chat text). A

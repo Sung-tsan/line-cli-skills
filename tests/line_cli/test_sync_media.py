@@ -165,6 +165,24 @@ def test_attachment_over_the_cli_limit(fake_line, archive_root, capsys):
     assert "[Video] over 20 MiB, not downloaded" in md
 
 
+def test_v092_oversize_message_is_permanent(fake_line, archive_root, capsys):
+    stderr = (
+        "line: This attachment is 31457280 bytes (30 MiB), larger than the limit of "
+        "20971520 bytes (20 MiB). Use --output PATH with --max-size to allow up to 1 GiB."
+    )
+    window = [att(11, 1, 2)]
+    fake_line.scenario(base_rules(download_error(11, stderr), messages_rule(Seq(window, window))))
+    _, out = run_sync(capsys, CHAT, "--name", "G")
+    assert out["failed_files"][0]["reason"] == "too_large"
+    folder = archive_dir(archive_root)
+    md = (folder / "messages.md").read_text(encoding="utf-8")
+    assert "[Video] over 20 MiB, not downloaded" in md
+
+    run_sync(capsys, CHAT, "--name", "G")
+    assert count_calls(fake_line, "download") == 1  # not asked for again
+    assert not any("--max-size" in argv for argv in fake_line.argv_calls())
+
+
 def test_configured_max_bytes_discards_the_download(fake_line, archive_root, capsys):
     window = [att(11, 1, 14, file_name="big.pdf")]
     fake_line.scenario(
