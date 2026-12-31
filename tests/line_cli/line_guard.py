@@ -3,6 +3,9 @@
 runner.find_line() falls back to absolute install paths (/opt/homebrew/bin/line, ...), so
 isolating PATH and HOME is not enough. conftest.py applies this guard in-process and, through a
 generated `sitecustomize`, in every Python subprocess a test spawns.
+
+Limit: a spawned script is guarded only if it inherits PYTHONPATH. Pass `os.environ.copy()` (plus
+changes), never a hand-built env, and do not run Python with -I, -E or -S.
 """
 
 from __future__ import annotations

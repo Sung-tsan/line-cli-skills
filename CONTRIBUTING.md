@@ -31,7 +31,7 @@ Keep the `##` section structure identical across languages. CI (`docs-sync` job 
 
 ## Definition of done
 
-- [ ] `python -m pytest -q` passes
+- [ ] `python -m pytest -q` passes (in the fork: with `LINE_CLI_READ_ONLY=1`, see Fork notes)
 - [ ] `ruff check .` passes
 - [ ] `claude plugin validate . --strict` passes (and each `plugins/*` dir)
 - [ ] README + GUIDE updated in all four languages (en, zh-TW, ja, th)
