@@ -5,6 +5,11 @@ All notable changes to this project are documented here. Format based on
 
 ## [Unreleased]
 
+### Added
+- `tools/daily-sync/`: an optional macOS launchd job, not part of the plugin. Once a day it syncs the
+  chats that already have an archive folder, goes back for messages missed in between, and lists
+  chats that are new to the account (name and ID only). Read-only; see its README.
+
 ## [0.4.0+sung.2] - 2027-01-01
 
 ### Fixed
