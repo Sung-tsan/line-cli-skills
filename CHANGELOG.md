@@ -5,7 +5,18 @@ All notable changes to this project are documented here. Format based on
 
 ## [Unreleased]
 
+## [0.4.0+sung.4] - 2027-01-02
+
 ### Changed
+- `lineq.py run` now asks for a preview and a single-use plan for `react`, `unsend`, `read`,
+  `invites accept|reject` and `contacts block|unblock` too, like `send` since 0.4.0+sung.1. **The old form
+  `run --yes -- react ...` is refused** (exit 2): run it without `--yes` first, show the preview, then add
+  `--yes --plan PLAN`. The preview names the chat, person or group and shows the message concerned;
+  when that message cannot be shown, no plan is issued (`message_unavailable`), nor for unsending
+  someone else's message or marking your own as read (`wrong_message_owner`). `read` now needs
+  `--message`: without it, `line` marks whatever is newest when it runs. `--reaction` takes the
+  six names, no longer an emoji, and targets must be full IDs. `logout`, `update` and `auth migrate` still
+  need only `--yes`. Tested against a fake `line` only.
 - Issues are open in this fork; README (4 languages) and CONTRIBUTING say so.
 
 ## [0.4.0+sung.3] - 2027-01-02

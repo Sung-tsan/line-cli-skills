@@ -8,7 +8,7 @@ Claude Code skills for working with a **personal LINE account** and the media pe
 
 This is a **modified fork** of [timliudev/line-cli-skills](https://github.com/timliudev/line-cli-skills) (based on its v0.4.0) by Tim Liu. It talks to LINE through [kongesque/line-cli](https://github.com/kongesque/line-cli), a separate program. The fork is maintained on its own; see [What this fork adds](#what-this-fork-adds).
 
-Version: **line-cli 0.4.0+sung.3, media-digest 0.4.0 (early software)**. Reading, syncing and sending were used on a real account on macOS; some parts have only been tested with a simulated `line`. Details under [Status](#status).
+Version: **line-cli 0.4.0+sung.4, media-digest 0.4.0 (early software)**. Reading, syncing and sending were used on a real account on macOS; some parts have only been tested with a simulated `line`. Details under [Status](#status).
 
 <a id="disclaimer"></a>
 
@@ -22,7 +22,7 @@ Version: **line-cli 0.4.0+sung.3, media-digest 0.4.0 (early software)**. Reading
 
 Compared with [timliudev/line-cli-skills](https://github.com/timliudev/line-cli-skills) v0.4.0:
 
-- **A preview before anything goes to a single chat.** The skill's send command never sends on the first run: it returns a preview (the chat, the exact text and, for a file, its path and SHA-256) and a code. Sending needs that code. It works once, expires after 24 hours and no longer fits if the text or the file changes. This guards against mistakes, not against an assistant that ignores the skill and calls `line` directly.
+- **A preview before anything that reaches other people.** The skill's send command never sends on the first run: it returns a preview (the chat, the exact text and, for a file, its path and SHA-256) and a code. Sending needs that code. It works once, expires after 24 hours and no longer fits if the text or the file changes. Reactions, unsending, read receipts, group invitations and blocking work the same way: you see the chat and the message (or the person) first. This guards against mistakes, not against an assistant that ignores the skill and calls `line` directly.
 - **Checks on files before they are sent.** Private keys, files with names typical of keys or passwords, hidden files, symbolic links and anything inside the chat archive are refused. A secret inside an ordinary file is not detected. You can also limit sending to folders you choose.
 - **Attachments are not lost silently.** The archive records every attachment it could not save and why. Later syncs try again while LINE still has it, a limited number per run. Some can never be fetched, for example files over 20 MiB.
 - **Moving an archive to new chat IDs.** Chat IDs change when you switch from the LINE for Chrome login to the newer one. `migrate_archive.py` shows a preview first and, after you agree, reconnects the old folders it can match.
@@ -107,13 +107,13 @@ See the [user guide](docs/GUIDE.md) for details, configuration and troubleshooti
 
 ## Status
 
-**This is early software.** The versions are line-cli 0.4.0+sung.3 and media-digest 0.4.0. How far each part has been tested:
+**This is early software.** The versions are line-cli 0.4.0+sung.4 and media-digest 0.4.0. How far each part has been tested:
 
 - **Tested live on Windows** (a real LINE account, by the original project with earlier `line` versions): guided install, login, chat-name resolution, sync and archive, attachment downloads, group names.
 - **Tested live on macOS** (a real LINE account, by this fork with line-cli v0.9.2): login with a QR code, chat-name resolution, sync and archive, attachment downloads, the daily sync, and the two-step send. The send was used for one text message and one file; both arrived at LINE end-to-end encrypted. The guided install was not tried on macOS.
 - **Linux:** automated tests only, not tried with a real account. The automated tests are set up to run on Ubuntu, macOS and Windows (the badge at the top shows the latest result); they use a simulated `line` and never contact LINE.
 - **Sending works** (verified live on Windows with line-cli v0.4.0: a text message to a direct chat was delivered, end-to-end encrypted; re-verified on v0.5.0 in a group chat, including @mentions, @All and a reply to an older message; on v0.9.0 a text message to a group). It failed only for some peers whose Letter Sealing key is an old version (LINE rejects it with TalkException 86; upstream does not fall back); v0.9.0 fixed this upstream (not re-tested against such a peer; the pinned release is now v0.9.2). If a send still fails that way, nothing is delivered, Claude tells you the message was not sent, and you send it from the LINE app. Reacting and unsending are implemented (confirmed every time) but have not been tried live. Since v0.5.0, `line` falls back to HTTPS/TLS (no end-to-end encryption, LINE can read the content) when LINE reports that a chat has no E2EE; the skill blocks this by default (`--require-e2ee`): such a send fails with `encryption_required`, nothing is sent, and Claude only sends without E2EE if you explicitly agree. A picture goes as a file unless you ask for it to appear inline; an inline picture (`--image`) is confirmed like any send, arrives re-encoded (smaller JPEG, metadata removed), and has not been tried live.
-- **Tested against a fake `line` only:** moving an archive to new chat IDs (on a real archive only the preview was run), fetching attachments that an earlier sync left out, and the refusal of files that must not be sent.
+- **Tested against a fake `line` only:** moving an archive to new chat IDs (on a real archive only the preview was run), fetching attachments that an earlier sync left out, the refusal of files that must not be sent, and the preview of reactions, unsending, read receipts, invitations and blocking.
 - **media-digest:** keyframe extraction was tested on synthetic media made with ffmpeg, not on real recordings. The speech-to-text adapters (faster-whisper, whisper.cpp, OpenAI-compatible, custom command) have **not** been run against a real engine or service yet; their unit tests use fakes.
 - **Evals:** the 7 plugin evals ([docs/EVALS.md](docs/EVALS.md)) were run once each for v0.1.0 (3 runs per case) and all 7 passed; they have not been run since. They check skill triggering and ask-before-writing behavior, not LINE itself.
 - **Known limit:** if upstream `chats --search` fails, name search covers active chats only (the user guide's troubleshooting table has this and two other fixes).

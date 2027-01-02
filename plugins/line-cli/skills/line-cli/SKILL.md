@@ -213,9 +213,11 @@ for real. Never use `line read` just to "clear" unread counts; list unread chats
 2. Show the user a short summary and wait for an explicit yes in this conversation:
    chat name and ID, the exact text (or message excerpt and ID, or file name and size), and the action.
    A vague "ok maybe" is not a yes. If anything changes, ask again.
-   For `send` the preview of the dry run in step 3 is that summary.
-3. Run it once, with `--yes` (lineq refuses state-changing commands without it, exit 3). **`send`
-   takes two runs of the same command**, a dry run and then the send:
+   For everything but `logout`, `update` and `auth migrate` the preview of the dry run in step 3 is
+   that summary.
+3. Run it once. **Every write that reaches other people takes two runs of the same command**, a dry
+   run and then the real one with `--yes --plan PLAN`. (`logout`, `update` and `auth migrate` have no
+   dry run: `run --yes -- ...` after the yes.) For `send`:
    - **Dry run** (never sends). Write the text to a UTF-8 file outside any repo and pass it on
      stdin, so quotes and newlines survive and both runs read the same bytes:
      ```
@@ -267,15 +269,24 @@ for real. Never use `line read` just to "clear" unread counts; list unread chats
      has not tried it live. If it fails with `encryption_required` saying LINE expects an encrypted
      image, `--allow-non-e2ee` does not help: offer to send it with `--file`, after a new dry run
      and approval. A failed send is never retried; check the history first.
-   - Reaction: `run --yes -- react CHAT_ID --message MESSAGE_ID --reaction like --json`
+
+   **The other writes work the same way**: the dry run `run -- COMMAND ...` changes nothing and exits
+   `3` with `preview` and `plan`; show `preview.display` unchanged, wait for the yes, then run the same
+   command with `run --yes --plan PLAN -- COMMAND ...`, once. The `plan_*` errors mean the same. Full
+   IDs only, never names.
+   - Reaction: `react CHAT_ID --message MESSAGE_ID --reaction like --json`
      (`like love laugh surprise sad angry`; `--remove` instead of `--reaction` removes yours).
-   - Unsend: `run --yes -- unsend CHAT_ID --message MESSAGE_ID --json`. Irreversible, own messages
-     only; line finds it within 10 pages / 1000 messages / 30 s of history
-     (`message_not_found` or `lookup_incomplete` otherwise).
-   - Read receipt: `run --yes -- read CHAT_ID [--message MESSAGE_ID] --json`. Others in the chat see
-     "Read". Group invitations: `run -- invites --json` lists them (a read); `run --yes -- invites
-     accept|reject GROUP_ID --json` (full group ID, checked against the pending list). Block:
-     `run --yes -- contacts block|unblock USER_MID --json`. Show the user who or what it affects first.
+   - Unsend: `unsend CHAT_ID --message MESSAGE_ID --json`. Irreversible, own messages only
+     (shown as "Me"; `wrong_message_owner` otherwise). line finds it within 10 pages / 1000 messages /
+     30 s of history (`message_not_found` or `lookup_incomplete` otherwise).
+   - Read receipt: `read CHAT_ID --message MESSAGE_ID --json`, up to and including that message from
+     someone else: the newest one the user has seen. Others in the chat see "Read".
+   - Group invitation: `run -- invites --json` lists them (a read); `invites accept|reject GROUP_ID
+     --json` needs a pending one (`invitation_not_found` otherwise).
+   - Block: `contacts block|unblock USER_MID --json`.
+   - `message_unavailable` (exit `1`, no plan): the message could not be shown, so it cannot be
+     approved. Check the ID; for a message older than the latest 100, sync the chat first. Never run
+     `line react`, `line unsend` or the others directly to get past this.
 4. **Never retry.** Writes get exactly one attempt. If the result is an error or the response was
    lost (timeout, exit 130/143), the message may still have gone out: read the recent messages
    first and tell the user what you find. Only try again after a new explicit yes

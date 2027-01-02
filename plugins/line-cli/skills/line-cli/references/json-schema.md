@@ -212,6 +212,21 @@ Both write one object (`internal/messaging/actions.go:33-38`):
 | `message_id` | string | Target message ID. |
 | `request_sequence` | int | |
 
+`lineq.py run -- react|unsend|read|invites accept|invites reject|contacts block|contacts unblock ...`
+(dry run, exit 3) returns the same envelope as the dry run of `send`, with `done: false` instead of
+`sent: false` and this `preview`:
+
+| `preview` field | Notes |
+| --- | --- |
+| `display` | The block to show the user unchanged. |
+| `action` | `react`, `remove_reaction`, `unsend`, `read`, `accept`, `reject`, `block`, `unblock`. |
+| `chat` | As for `send`; for `block` and `unblock` the person, for `accept` and `reject` the group. |
+| `message` | null, or the message concerned, with the fields of `reply_to` above. |
+| `reaction` | null, or one of the six names. |
+
+With `--yes --plan PLAN` line's receipt is in `data`, plus `plan`; a failed attempt adds
+`may_have_taken_effect` and `message`.
+
 ## download
 
 `line download CHAT --message ID --output PATH --json` writes (`internal/cli/download.go:151-157`):

@@ -504,15 +504,13 @@ def test_cli_run_reports_encryption_required(fake_line):
 @pytest.mark.parametrize(
     "line_args",
     [
-        ["read", UID],
-        ["invites", "accept", GID],
-        ["invites", "reject", GID],
-        ["contacts", "block", UID],
-        ["contacts", "unblock", UID],
         ["logout"],
+        ["update"],
+        ["auth", "migrate", "--storage=headless"],
+        ["something-new"],
     ],
 )
-def test_cli_run_new_write_commands_need_yes(fake_line, line_args):
+def test_cli_run_writes_without_a_plan_need_yes(fake_line, line_args):
     fake_line.scenario([rule(prefix=[], stdout={})])
     code, out, _ = run_cli("run", "--", *line_args)
     assert code == 3 and out["error"]["kind"] == "confirmation_required"

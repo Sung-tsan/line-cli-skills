@@ -70,9 +70,9 @@ Procedure:
    - For `react`: the target message's `reactions` contains a `fromUserMid` equal to your MID.
    - For `unsend`: the target message no longer appears in the history.
 4. If it is there (or the effect is already visible), report success. Do not resend.
-5. If it is absent, ask the user before any retry. Only retry on explicit confirmation. For `send`
-   that means a new dry run, a new preview and a new yes: the failed attempt used up its plan
-   (`plan_used`). `lineq.py` and `broadcast.py` report `may_have_been_delivered: false` when the
+5. If it is absent, ask the user before any retry. Only retry on explicit confirmation. That
+   means a new dry run, a new preview and a new yes: the failed attempt used up its plan
+   (`plan_used`). For the writes other than `send`, `lineq.py` reports `may_have_taken_effect`. `lineq.py` and `broadcast.py` report `may_have_been_delivered: false` when the
    error proves that nothing went out, by the same rules. Wording such as `delivery may have
    occurred` or `inspect history` always means `true`, whatever cause is named beside it.
 
@@ -129,7 +129,8 @@ message list and inform the user. Do not resend the file as a new message until 
 
 ### Sending and reacting
 
-From `lineq.py run -- send` itself (nothing was sent in any of these cases):
+From `lineq.py run` itself, for `send` and for the other writes with a dry run (`react`, `unsend`, `read`,
+`invites accept|reject`, `contacts block|unblock`). Nothing was sent or done in any of these cases:
 
 | `error.kind` | Exit | What to do |
 | --- | --- | --- |
@@ -137,10 +138,13 @@ From `lineq.py run -- send` itself (nothing was sent in any of these cases):
 | `plan_mismatch` | 3 | The chat, content or an option differs from the dry run (often a final newline). New dry run, new preview, new yes. |
 | `plan_used` | 3 | This plan already had its one attempt, which may have been delivered. Follow "Lost response"; another send needs a new dry run and a new yes. |
 | `plan_expired` | 3 | The dry run is more than 24 hours old (or lies in the future because the clock was changed). Nothing was sent and the plan was not used. Run the dry run again and show the user the new preview. |
-| `plan_not_recorded` | 1 | The used-plan marker could not be written (disk full, folder not writable), so the send was refused. Fix that, then start with a new dry run. |
+| `message_unavailable` | 1 | Not for `send`. The message to react to, unsend or mark as read is neither in the archive nor in the latest 100 messages, or could not be decrypted, or the lookup failed (`cause`), so no plan was issued. Check the chat and ID; sync the chat for an older message; if `retryable`, run the dry run again shortly. |
+| `wrong_message_owner` | 1 | `unsend` of someone else's message, or `read` of the user's own. Check the message ID. |
+| `invitation_not_found` | 1 | The group is not among the pending invitations. List them with `run -- invites --json`. |
+| `plan_not_recorded` | 1 | The used-plan marker could not be written (disk full, folder not writable), so the attempt was refused. Fix that, then start with a new dry run. |
 | `attachment_staging_failed`, `attachment_blocked` | 1, 2 | See "Input and options" above. |
 | `chat_name_unavailable` | 1 | The name lookup failed for the moment (`cause`: `busy`, `network` or `timeout`) and the archive has no name for the chat, so no plan was issued. Run the dry run again shortly. The generic `LINE request failed; check your connection ...` counts only when `--error-format=json` blames the connection or explains nothing; a lookup LINE refuses, and a legacy room in which LINE names no member, gives a plan with `NAME NOT VERIFIED` instead (safety.md). |
-| `usage` | 2 | `--yes` without `--plan`, a name instead of a full chat ID, an unknown or repeated option, empty or invalid text, wrong mentions. The message says which. |
+| `usage` | 2 | `--yes` without `--plan`, a name instead of a full ID, an unknown or repeated option, empty or invalid text, wrong mentions. The message says which. |
 
 From `line`:
 

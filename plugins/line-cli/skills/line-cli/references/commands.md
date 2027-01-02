@@ -231,7 +231,7 @@ Through the skill a send is two runs of the same command: `lineq.py run -- send 
 `preview` and `plan`, exit 3) and, after the user's yes, `lineq.py run --yes --plan PLAN -- send
 CHAT_ID ...`. lineq accepts only the options listed here, needs the full chat ID (no name), and
 rebuilds the command: text always goes through stdin and `--json` is always on
-([safety.md](safety.md), "Single sends: preview and plan").
+([safety.md](safety.md), "Writes: preview and plan").
 
 - Exactly one of `--text`, `--stdin`, `--file`, `--image` is required non-interactively
   (messages.go:70-87). Remote mutation.

@@ -19,10 +19,10 @@ import secrets
 import sys
 import time
 import unicodedata
-from collections.abc import Sequence
+from collections.abc import Sequence, Set
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 
 from . import attach, names, runner, store
 from .config import Config, default_archive_dir
@@ -80,6 +80,40 @@ class SendArgs:
     require_e2ee: bool = False
 
 
+def read_flags(
+    tokens: Sequence[str], value_flags: Set[str], bool_flags: Set[str], command: str
+) -> tuple[dict[str, str], list[str]]:
+    """``(flags, other arguments)``; anything unknown, repeated or incomplete is refused."""
+    flags: dict[str, str] = {}
+    others: list[str] = []
+    rest = iter(tokens)
+    for token in rest:
+        if token == "--":
+            raise SendUsageError(f"`--` is not accepted inside the {command} arguments")
+        if not token.startswith("-") or token == "-":
+            others.append(token)
+            continue
+        match = re.fullmatch(r"--?([a-z][a-z0-9-]*)(?:=(.*))?", token, re.S)
+        name, value = (match.group(1), match.group(2)) if match else ("", None)
+        if name not in value_flags | bool_flags:
+            raise SendUsageError(f"unknown {command} option {token.partition('=')[0]!r}")
+        if name in flags:
+            raise SendUsageError(f"--{name} is given twice")
+        if name in value_flags:
+            if value is None:
+                value = next(rest, None)
+            if value is None:
+                raise SendUsageError(f"--{name} needs a value")
+        elif value not in (None, "true", "1", "t"):
+            raise SendUsageError(f"--{name} takes no value (leave it out to turn it off)")
+        flags[name] = value or ""
+    return flags, others
+
+
+def is_message_id(value: str) -> bool:
+    return bool(re.fullmatch(r"[0-9]{1,20}", value)) and 0 < int(value) < 2**64
+
+
 def parse_send_args(line_args: Sequence[str]) -> SendArgs:
     """Read ``send ...`` the way line's own flag parser does, but refuse whatever is not known.
 
@@ -90,30 +124,7 @@ def parse_send_args(line_args: Sequence[str]) -> SendArgs:
     leading, tokens = runner.split_global(line_args)
     if leading:
         raise SendUsageError("put no global option before `send`: a send cannot run read-only")
-    flags: dict[str, str] = {}
-    chats: list[str] = []
-    rest = iter(tokens[1:])
-    for token in rest:
-        if token == "--":
-            raise SendUsageError("`--` is not accepted inside the send arguments")
-        if not token.startswith("-") or token == "-":
-            chats.append(token)
-            continue
-        match = re.fullmatch(r"--?([a-z][a-z0-9-]*)(?:=(.*))?", token, re.S)
-        name, value = (match.group(1), match.group(2)) if match else ("", None)
-        if name not in VALUE_FLAGS | BOOL_FLAGS:
-            raise SendUsageError(f"unknown send option {token.partition('=')[0]!r}")
-        if name in flags:
-            raise SendUsageError(f"--{name} is given twice")
-        if name in VALUE_FLAGS:
-            if value is None:
-                value = next(rest, None)
-            if value is None:
-                raise SendUsageError(f"--{name} needs a value")
-        elif value not in (None, "true", "1", "t"):
-            raise SendUsageError(f"--{name} takes no value (leave it out to turn it off)")
-        flags[name] = value or ""
-
+    flags, chats = read_flags(tokens[1:], VALUE_FLAGS, BOOL_FLAGS, "send")
     if len(chats) != 1:
         raise SendUsageError("give exactly one chat ID, and quote values that contain spaces")
     chat_id = chats[0].removeprefix("id:")
@@ -131,7 +142,7 @@ def parse_send_args(line_args: Sequence[str]) -> SendArgs:
     if reply_to is not None:
         if source == "image":
             raise SendUsageError("--image cannot be combined with --reply-to")
-        if not re.fullmatch(r"[0-9]{1,20}", reply_to) or not 0 < int(reply_to) < 2**64:
+        if not is_message_id(reply_to):
             raise SendUsageError("--reply-to needs a numeric message ID")
     timeout = flags.get("timeout")
     if timeout is not None and not GO_DURATION.fullmatch(timeout):
@@ -161,6 +172,19 @@ class SendRequest:
     attachment: attach.Attachment | None
     mentions: tuple[dict[str, Any], ...]  # canonical: this is shown, hashed and sent
     require_e2ee: bool
+
+    def plan_payload(self) -> dict[str, Any]:
+        file = self.attachment
+        return {
+            "op": "send",
+            "chat_id": self.args.chat_id,
+            "kind": self.kind,
+            "text": self.text,
+            "attachment": file and {"name": file.name, "size": file.size, "sha256": file.sha256},
+            "reply_to": self.args.reply_to,
+            "mentions": list(self.mentions),
+            "require_e2ee": self.require_e2ee,
+        }
 
 
 def read_stdin_text() -> str:
@@ -275,31 +299,25 @@ def load_request(
 # ---------------------------------------------------------------- plan
 
 
-def _plan(request: SendRequest, nonce: str, issued: str) -> str:
-    file = request.attachment
-    payload = {
-        "v": 2,
-        "op": "send",
-        "nonce": nonce,
-        "issued": issued,
-        "chat_id": request.args.chat_id,
-        "kind": request.kind,
-        "text": request.text,
-        "attachment": file and {"name": file.name, "size": file.size, "sha256": file.sha256},
-        "reply_to": request.args.reply_to,
-        "mentions": list(request.mentions),
-        "require_e2ee": request.require_e2ee,
-    }
+class Plannable(Protocol):
+    """A SendRequest, or an Action of actionplan.py."""
+
+    def plan_payload(self) -> dict[str, Any]:
+        """Everything that decides what the one attempt does, with its ``op``."""
+
+
+def _plan(request: Plannable, nonce: str, issued: str) -> str:
+    payload = {"v": 2, "nonce": nonce, "issued": issued, **request.plan_payload()}
     return f"{nonce}-{issued}-{plan_digest(payload)}"
 
 
-def new_plan(request: SendRequest) -> str:
+def new_plan(request: Plannable) -> str:
     """A fresh plan. The nonce makes every dry run's plan different, so the user can approve the
     same text twice while one approval still works only once."""
     return _plan(request, secrets.token_hex(4), f"{int(_now()):08x}")
 
 
-def plan_matches(request: SendRequest, plan: str) -> bool:
+def plan_matches(request: Plannable, plan: str) -> bool:
     match = PLAN.fullmatch(plan)
     return bool(match) and _plan(request, match.group(1), match.group(2)) == plan
 
@@ -326,7 +344,7 @@ def plan_used(plan: str) -> bool:
 def claim_plan(plan: str) -> bool:
     """Mark a matching plan as used; False when it already was. OSError: it could not be recorded.
 
-    One tiny file per attempted send, named after the plan and holding only the time. Nothing here
+    One tiny file per attempt, named after the plan and holding only the time. Nothing here
     deletes them: a removed marker would make its plan valid again until it expires.
     """
     folder = used_plans_dir()
@@ -369,6 +387,7 @@ class _Archive:
     names: dict[str, str] = field(default_factory=dict)
     records: list[dict[str, Any]] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
+    own_mids: set[str] = field(default_factory=set)  # the user's own IDs, former ones included
 
 
 def _read_archive(chat_id: str, config: Config, *, with_messages: bool) -> _Archive:
@@ -399,8 +418,10 @@ def _read_archive(chat_id: str, config: Config, *, with_messages: bool) -> _Arch
         if isinstance(state.get("name"), str) and state["name"].strip():
             out.name = state["name"].strip()
         out.names = names.with_former_self(out.names, state)
+        out.own_mids |= set(names.former_self_mids(state))
         if isinstance(state.get("self_mid"), str):
             out.names[state["self_mid"]] = "Me"
+            out.own_mids.add(state["self_mid"])
         if with_messages:
             out.records, problems = store.read_jsonl(folder / store.JSONL_NAME)
             out.warnings += problems
@@ -459,31 +480,47 @@ def lookup_chat(
     return name, members, None
 
 
-def _lookup_reply(
-    request: SendRequest, archive: _Archive, known: dict[str, str], config: Config
+def lookup_message(
+    chat_id: str, target: str, archive: _Archive, known: dict[str, str], config: Config
 ) -> dict[str, Any]:
+    """Who wrote message ``target`` and how it starts: from the archive, else the newest page."""
+    return find_message(chat_id, target, archive, known, config)[0]
+
+
+def find_message(
+    chat_id: str, target: str, archive: _Archive, known: dict[str, str], config: Config
+) -> tuple[dict[str, Any], dict[str, Any] | None]:
+    """lookup_message() and the message record itself."""
     from thread import _brief  # same folder; imported late like lineq above
 
-    target = request.args.reply_to
     out: dict[str, Any] = dict.fromkeys(("source", "time", "sender", "first_line"))
     out = {"id": target, "status": "not_found", **out}
     source, rows = "archive", archive.records
     if not any(r["id"] == target for r in rows):
         result = runner.run_line(
-            ["messages", request.args.chat_id, "--limit", str(REPLY_WINDOW), "--json"],
+            ["messages", chat_id, "--limit", str(REPLY_WINDOW), "--json"],
             config=config,
         )
         if not result.ok or not isinstance(result.data, list):
-            return {**out, "status": "lookup_failed", "error": _error(result)}
+            return {**out, "status": "lookup_failed", "error": _error(result)}, None
         source, rows = "line", [r for r in result.data if isinstance(r, dict)]
+        if result.partial and not any(r.get("id") == target for r in rows):
+            # An incomplete answer does not prove that the message is not there.
+            error = {
+                "kind": "partial_result",
+                "message": "LINE returned only part of this chat's latest messages",
+                "retryable": True,
+            }
+            return {**out, "status": "lookup_failed", "error": error}, None
     record = next((r for r in rows if r.get("id") == target), None)
     if record is None:
-        return out
+        return out, None
     brief = _brief(record, known)
     line = brief["first_line"]
     if len(line) > FIRST_LINE_LIMIT:
         line = line[:FIRST_LINE_LIMIT] + "..."
-    return {**out, **brief, "first_line": line, "status": "found", "source": source}
+    out = {**out, **brief, "first_line": line, "status": "found", "source": source}
+    return out, record
 
 
 # ---------------------------------------------------------------- preview
@@ -602,28 +639,37 @@ class Preview:
     error: dict[str, Any] | None = None
 
 
-def build_preview(request: SendRequest, config: Config) -> Preview:
-    """Look up names (reads only) and describe exactly what would be sent, and to whom."""
+@dataclass
+class ChatInfo:
+    """Who a write goes to, as far as it could be confirmed."""
+
+    warnings: list[str]
+    chat: dict[str, Any] = field(default_factory=dict)
+    members: dict[str, str] = field(default_factory=dict)
+    archive: _Archive = field(default_factory=_Archive)
+    error: dict[str, Any] | None = None  # no plan may be issued
+
+
+def describe_chat(
+    chat_id: str, config: Config, *, with_messages: bool, mids: Set[str] = frozenset()
+) -> ChatInfo:
+    """Name the chat (reads only). ``mids``: users whose names are needed as well."""
     from lineq import id_kind
 
-    args = request.args
     warnings: list[str] = []
-    name, members, error = lookup_chat(args.chat_id, config)
+    name, members, error = lookup_chat(chat_id, config)
     kind = error["kind"] if error else ""
     if kind in FATAL_KINDS or kind.startswith("storage_"):
-        return Preview(None, warnings, error)
-    unnamed = {m["mid"] for m in request.mentions if "mid" in m} - set(members)
-    needs_archive = name is None or unnamed or args.reply_to is not None
+        return ChatInfo(warnings, error=error)
+    needs_archive = name is None or with_messages or mids - set(members)
     archive = (
-        _read_archive(args.chat_id, config, with_messages=args.reply_to is not None)
-        if needs_archive
-        else _Archive()
+        _read_archive(chat_id, config, with_messages=with_messages) if needs_archive else _Archive()
     )
     warnings += archive.warnings
 
     chat: dict[str, Any] = {
-        "id": args.chat_id,
-        "type": id_kind(args.chat_id),
+        "id": chat_id,
+        "type": id_kind(chat_id),
         "name": name,
         "name_status": "resolved" if name else "lookup_failed" if error else "not_found",
         "name_source": "line" if name else None,
@@ -638,10 +684,9 @@ def build_preview(request: SendRequest, config: Config) -> Preview:
             )
         elif kind in runner.TRANSIENT_KINDS:
             # A chat nobody can recognise must not be approved because of a hiccup.
-            return Preview(
-                None,
+            return ChatInfo(
                 warnings,
-                {
+                error={
                     "kind": "chat_name_unavailable",
                     "message": f"The chat's name could not be looked up right now ({kind}) and no "
                     "name for it is in the local archive, so nobody could check the recipient. No "
@@ -659,11 +704,27 @@ def build_preview(request: SendRequest, config: Config) -> Preview:
                     else ""
                 )
             )
+    return ChatInfo(warnings, chat, members, archive)
+
+
+def build_preview(request: SendRequest, config: Config) -> Preview:
+    """Look up names (reads only) and describe exactly what would be sent, and to whom."""
+    args = request.args
+    found = describe_chat(
+        args.chat_id,
+        config,
+        with_messages=args.reply_to is not None,
+        mids={m["mid"] for m in request.mentions if "mid" in m},
+    )
+    warnings = found.warnings
+    if found.error:
+        return Preview(None, warnings, found.error)
+    chat, members, archive = found.chat, found.members, found.archive
 
     known = {**archive.names, **members}
     reply = None
     if args.reply_to is not None:
-        reply = _lookup_reply(request, archive, known, config)
+        reply = lookup_message(args.chat_id, args.reply_to, archive, known, config)
         if reply["status"] == "not_found":
             warnings.append(
                 f"the message to reply to is neither in the local archive nor in the latest "

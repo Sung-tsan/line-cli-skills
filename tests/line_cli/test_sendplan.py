@@ -164,7 +164,7 @@ def test_yes_and_plan_only_work_together(line, go, monkeypatch, opts):
     assert line.calls() == [] and markers() == []
 
 
-@pytest.mark.parametrize("args", [["chats", "--json"], ["react", UID, "--message", "1"]])
+@pytest.mark.parametrize("args", [["chats", "--json"], ["logout"]])
 def test_plan_is_refused_for_other_commands(line, go, args):
     code, out = go(args, "--yes", "--plan", "00000000-000000000000")
     assert code == 2 and out["error"]["kind"] == "usage" and line.calls() == []

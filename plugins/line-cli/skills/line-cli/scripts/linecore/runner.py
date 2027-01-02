@@ -410,6 +410,24 @@ _STDERR_RULES: tuple[tuple[str, str, bool, str | None], ...] = (
         "with --allow-non-e2ee: a new dry run, preview and plan, and a yes to that preview.",
     ),
     (
+        "only your own messages can be unsent",
+        "wrong_message_owner",
+        False,
+        "Nothing was changed: the message is someone else's.",
+    ),
+    (
+        "your own messages can't be marked as read",
+        "wrong_message_owner",
+        False,
+        "Nothing was changed: choose a message from someone else.",
+    ),
+    (
+        "has no pending invitation",
+        "invitation_not_found",
+        False,
+        "Nothing was changed. List the pending invitations with `line invites`.",
+    ),
+    (
         "not found in available history",
         "message_not_found",
         False,
@@ -550,6 +568,8 @@ NOTHING_SENT = frozenset(
         "encryption_required",
         "attachment_too_large",  # the CLI checks the size before any request
         "message_not_found",
+        "wrong_message_owner",
+        "invitation_not_found",
         "lookup_incomplete",
         "e2ee_receiver_key_rejected",
         "group_member_mismatch",
