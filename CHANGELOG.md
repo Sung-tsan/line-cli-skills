@@ -5,6 +5,9 @@ All notable changes to this project are documented here. Format based on
 
 ## [Unreleased]
 
+### Changed
+- Issues are open in this fork; README (4 languages) and CONTRIBUTING say so.
+
 ## [0.4.0+sung.3] - 2027-01-02
 
 Documentation and metadata only; the plugin scripts are the same as in 0.4.0+sung.2.

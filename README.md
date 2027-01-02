@@ -127,7 +127,7 @@ See the [user guide](docs/GUIDE.md) and the [changelog](CHANGELOG.md).
 - **Tim Liu**, author of [timliudev/line-cli-skills](https://github.com/timliudev/line-cli-skills). Both plugins, the archive format and the four-language docs come from that project.
 - **Kongesque**, author of [kongesque/line-cli](https://github.com/kongesque/line-cli) (MIT), the program that talks to LINE. This repo ships none of its code; you install `line` yourself.
 
-**Feedback:** Issues are turned off in this fork for now. Fixes are welcome as a [pull request](https://github.com/Sung-tsan/line-cli-skills/pulls); see [CONTRIBUTING.md](CONTRIBUTING.md). Please do not report problems with this fork to the original authors unless they also happen with the original version. Never paste chat content, account names or IDs into a public report.
+**Feedback:** Report a problem or suggest an idea in [Issues](https://github.com/Sung-tsan/line-cli-skills/issues). Fixes are welcome as a [pull request](https://github.com/Sung-tsan/line-cli-skills/pulls); see [CONTRIBUTING.md](CONTRIBUTING.md). Please do not report problems with this fork to the original authors unless they also happen with the original version. Never paste chat content, account names or IDs into a public report.
 
 ## License
 

@@ -127,7 +127,7 @@ claude plugin install media-digest@line-cli-skills
 - **Tim Liu**，[timliudev/line-cli-skills](https://github.com/timliudev/line-cli-skills) 的作者。兩個外掛、存檔格式與四種語言的文件都源自該專案。
 - **Kongesque**，[kongesque/line-cli](https://github.com/kongesque/line-cli)（MIT 授權）的作者，實際與 LINE 連線的是這個程式。本 repo 不包含它的程式碼；`line` 需由你自行安裝。
 
-**意見回報：** 本 fork 目前沒有開放 Issues。歡迎以 [pull request](https://github.com/Sung-tsan/line-cli-skills/pulls) 提交修正，請見 [CONTRIBUTING.md](CONTRIBUTING.md)。除非原版也有同樣的問題，否則請不要向原作者回報本 fork 的問題。公開回報時，請勿貼上聊天內容、帳號名稱或 ID。
+**意見回報：** 遇到問題或有建議，請開 [Issue](https://github.com/Sung-tsan/line-cli-skills/issues)。也歡迎以 [pull request](https://github.com/Sung-tsan/line-cli-skills/pulls) 提交修正，請見 [CONTRIBUTING.md](CONTRIBUTING.md)。除非原版也有同樣的問題，否則請不要向原作者回報本 fork 的問題。公開回報時，請勿貼上聊天內容、帳號名稱或 ID。
 
 ## 授權
 

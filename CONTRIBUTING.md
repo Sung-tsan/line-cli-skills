@@ -33,8 +33,9 @@ original version, please consider reporting it there as well.
    even if a test ever reached it: `LINE_CLI_READ_ONLY=1 python -m pytest -q`.
 3. Open a pull request against `main` and say what you tested, and on which system.
 
-Issues are turned off in this fork for now, so a pull request is the way to report a problem too.
-Never include chat content, account names, chat IDs or login data in a pull request.
+To report a problem or suggest an idea without a change of your own, open an [issue](https://github.com/Sung-tsan/line-cli-skills/issues). Say which
+system, which `line` version and which plugin version you use.
+Never include chat content, account names, chat IDs or login data in an issue or a pull request.
 
 ## Definition of done
 

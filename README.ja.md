@@ -127,7 +127,7 @@ claude plugin install media-digest@line-cli-skills
 - **Tim Liu** 氏：[timliudev/line-cli-skills](https://github.com/timliudev/line-cli-skills) の作者。2つのプラグイン、アーカイブ形式、4言語のドキュメントは同プロジェクトに由来します。
 - **Kongesque** 氏：LINE と通信するプログラム [kongesque/line-cli](https://github.com/kongesque/line-cli)（MIT）の作者。このリポジトリにそのコードは含まれません。`line` は各自でインストールしてください。
 
-**フィードバック：** このフォークでは現在 Issues を無効にしています。修正は [pull request](https://github.com/Sung-tsan/line-cli-skills/pulls) でお寄せください（[CONTRIBUTING.md](CONTRIBUTING.md) を参照）。オリジナル版でも起きる場合を除き、このフォークの問題を元の作者に報告しないでください。公開の場での報告に、トークの内容、アカウント名、ID を貼らないでください。
+**フィードバック：** 問題の報告や提案は [Issues](https://github.com/Sung-tsan/line-cli-skills/issues) へお寄せください。修正は [pull request](https://github.com/Sung-tsan/line-cli-skills/pulls) でも歓迎します（[CONTRIBUTING.md](CONTRIBUTING.md) を参照）。オリジナル版でも起きる場合を除き、このフォークの問題を元の作者に報告しないでください。公開の場での報告に、トークの内容、アカウント名、ID を貼らないでください。
 
 ## ライセンス
 
