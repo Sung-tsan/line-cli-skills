@@ -23,6 +23,8 @@ Documentation and metadata only; the plugin scripts are the same as in 0.4.0+sun
   remove the original before adding this one; the README has the steps.
 - SKILL.md and `references/` no longer say that nothing was run live on line-cli v0.9.2.
 - CONTRIBUTING explains how to send a change to this fork.
+- The automated tests now run on GitHub for this fork (Ubuntu, macOS, Windows). Three test functions that
+  failed only on Windows were fixed; the cause was in the tests, not in the scripts.
 
 ## [0.4.0+sung.2] - 2027-01-01
 
