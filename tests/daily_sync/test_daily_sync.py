@@ -460,7 +460,8 @@ def test_time_limit_rotates_and_tells(w, monkeypatch):
     monkeypatch.setattr(m, "PROG", patched(w, RUN_LIMIT="0.4"))
     done = set()
     notes = ""
-    for x in (D1, LATE, "2027-01-02T21:45", D2):
+    # Five chats, five runs: a slow machine gets only one chat done before the limit.
+    for x in (D1, LATE, "2027-01-02T21:45", D2, "2027-01-03T15:45"):
         assert w.run(x) == 1
         notes += w.rd("notes")
         done |= {x.split()[1] for x in w.rd("calls").splitlines() if x.startswith("sync")}
