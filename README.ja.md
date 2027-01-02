@@ -2,7 +2,13 @@
 
 [English](README.md) | [繁體中文（台灣）](README.zh-TW.md) | 日本語 | [ภาษาไทย](README.th.md)
 
-**個人のLINEアカウント**での作業と、そこに届く写真・動画・音声などのメディアを扱うための Claude Code スキル集です。状況：**v0.1.2（初期段階のソフトウェア）**。トークの閲覧、ローカルへの同期・アーカイブ、テキストメッセージの送信は Windows で実機確認済み、メディア処理は合成メディアでのテストのみです。送信が失敗するのは、Letter Sealing の鍵が古いバージョンの相手に限られます。詳細は[状況](#状況)を参照してください。
+[![CI](https://github.com/Sung-tsan/line-cli-skills/actions/workflows/ci.yml/badge.svg)](https://github.com/Sung-tsan/line-cli-skills/actions/workflows/ci.yml)
+
+**個人のLINEアカウント**での作業と、そこに届く写真・動画・音声などのメディアを扱うための Claude Code スキル集です。
+
+これは Tim Liu 氏の [timliudev/line-cli-skills](https://github.com/timliudev/line-cli-skills)（v0.4.0 がベース）を**改変したフォーク**です。LINE との通信には、別のプログラムである [kongesque/line-cli](https://github.com/kongesque/line-cli) を使います。このフォークは独自に保守しています。違いは[このフォークで追加したもの](#このフォークで追加したもの)を参照してください。
+
+バージョン：**line-cli 0.4.0+sung.3、media-digest 0.4.0（初期段階のソフトウェア）**。閲覧・同期・送信は macOS で実際のアカウントを使って確認しました。一部の機能は模擬の `line` でのみテストしています。詳細は[状況](#状況)を参照してください。
 
 <a id="disclaimer"></a>
 
@@ -11,6 +17,18 @@
 - **非公式プロジェクトです。** LINE Corporation／LY Corporation とは提携しておらず、同社による承認・推奨・後援も受けていません。「LINE」は権利者の商標であり、本プロジェクトでは、このソフトウェアが対象とするサービスを説明するためだけに使用しています。
 - 非公式クライアント [kongesque/line-cli](https://github.com/kongesque/line-cli) を利用します。このクライアントは公式アプリ以外からLINEと通信するため、**LINEアカウントが停止されるおそれがあります**。自己責任でご利用ください。失っても困らないアカウントでの利用をお勧めします。
 - アーカイブしたトークは**非公開の会話**です。アーカイブはこのリポジトリの外に置き、**絶対にコミット・公開しないでください**。
+
+## このフォークで追加したもの
+
+[timliudev/line-cli-skills](https://github.com/timliudev/line-cli-skills) v0.4.0 との違い：
+
+- **1つのトークに送る前に、必ずプレビュー。** スキルの送信コマンドは、1回目の実行では送信せず、プレビュー（トーク名と正確な本文、ファイルの場合はパスと SHA-256）とコードを返します。送信にはこのコードが必要です。コードは1回だけ使え、24時間で失効し、本文やファイルが変わると使えなくなります。これは間違いを防ぐ仕組みで、スキルを無視して `line` を直接呼び出すアシスタントは防げません。
+- **送信前のファイル検査。** 秘密鍵、鍵やパスワードによくある名前のファイル、隠しファイル、シンボリックリンク、トークのアーカイブ内のファイルは拒否します。通常のファイルの中に含まれる機密情報は検出できません。送信できるフォルダを限定することもできます。
+- **添付ファイルが気付かないうちに失われない。** 保存できなかった添付ファイルは、理由とともにすべて記録します。LINE に残っている間は以後の同期で再試行しますが、1回の同期で試す数には上限があります。20 MiB を超えるファイルなど、取得できないものもあります。
+- **アーカイブを新しいトーク ID へ移行。** Chrome 版 LINE のログインから新しい方式に切り替えると、トーク ID が変わります。`migrate_archive.py` はまずプレビューを表示し、同意を得てから、対応付けできた以前のフォルダをつなぎ直します。
+- **macOS 用の毎日同期（任意）。** [`tools/daily-sync/`](tools/daily-sync/README.md) は、すでにアーカイブしているトークを1日1回同期し、新しいトークは名前と ID だけを一覧にします（メッセージは読みません）。読み取り専用で、プラグインには含まれず、設定はご自身で行います（説明と出力は繁体字中国語）。
+
+全一覧は[変更履歴](CHANGELOG.md)の `+sung` が付いたバージョンを参照してください。
 
 ## このリポジトリの内容
 
@@ -42,7 +60,7 @@
 **方法 A（推奨）：Claude Code の中で入力する。** Claude Code（ターミナル版、または Claude デスクトップアプリの Code タブ）を開き、チャット欄に 1 行ずつ入力して Enter を押します。
 
 ```text
-/plugin marketplace add timliudev/line-cli-skills
+/plugin marketplace add Sung-tsan/line-cli-skills
 /plugin install line-cli@line-cli-skills
 /plugin install media-digest@line-cli-skills
 ```
@@ -52,7 +70,7 @@
 **方法 B：ターミナルから。** `claude` コマンドがインストール済みなら、PowerShell・Terminal・bash を開いて実行します。
 
 ```bash
-claude plugin marketplace add timliudev/line-cli-skills
+claude plugin marketplace add Sung-tsan/line-cli-skills
 claude plugin install line-cli@line-cli-skills
 claude plugin install media-digest@line-cli-skills
 ```
@@ -62,13 +80,22 @@ claude plugin install media-digest@line-cli-skills
 **方法 C：その他のエージェント（Codex、Gemini CLI、Cursor、Copilot、OpenCode…）。** 2 つのスキルはオープンな [Agent Skills](https://agentskills.io) 形式に従っているため、対応するエージェントならどれでも使えます。ターミナルで実行します（Node.js が必要）。
 
 ```bash
-npx skills add timliudev/line-cli-skills
+npx skills add Sung-tsan/line-cli-skills
 ```
 
 - 2 つのスキル（`line-cli`、`media-digest`）を見つけ、どのエージェント向けにインストールするか尋ね、`.agents/skills/` に配置します（各エージェント自身のスキルフォルダへのリンク付き。Claude Code は `.claude/skills/`）。
-- 範囲：既定では**現在のプロジェクトフォルダ**のみ。`-g`（`npx skills add -g timliudev/line-cli-skills`）を付けると**すべてのプロジェクト**向け（`~/.agents/skills/`）になります。
+- 範囲：既定では**現在のプロジェクトフォルダ**のみ。`-g`（`npx skills add -g Sung-tsan/line-cli-skills`）を付けると**すべてのプロジェクト**向け（`~/.agents/skills/`）になります。
 - 更新は `npx skills update`。
 - **同じスキルを 1 台のマシンに 2 通りの方法で入れないでください。** 方法 A または B に加えて方法 C も使うと、Claude Code には `line-cli` スキルが 2 つ見えます。どちらか一方にし、切り替えるときは先にもう一方を削除します（`claude plugin uninstall line-cli@line-cli-skills`、または `npx skills remove line-cli`）。
+
+**すでにオリジナル版をインストールしている場合：** どちらも marketplace 名が `line-cli-skills` なので、同時には使えません。先にオリジナル版を削除してから（プラグインも一緒にアンインストールされますが、LINE のログインとアーカイブには影響しません）、このフォークを追加します。
+
+```bash
+claude plugin marketplace remove line-cli-skills
+claude plugin marketplace add Sung-tsan/line-cli-skills
+claude plugin install line-cli@line-cli-skills
+claude plugin install media-digest@line-cli-skills
+```
 
 ### クイックスタート
 
@@ -80,12 +107,13 @@ npx skills add timliudev/line-cli-skills
 
 ## 状況
 
-**v0.1.0 は初回リリースで、初期段階のソフトウェアです。** 各部分のテスト状況は次のとおりです。
+**初期段階のソフトウェアです。** 現在のバージョンは line-cli 0.4.0+sung.3 と media-digest 0.4.0 です。各部分のテスト状況は次のとおりです。
 
-- **実機で確認済み**（実際の LINE アカウント、**Windows のみ**）：ガイド付きインストール、ログイン、トーク名の解決、同期とアーカイブ、添付ファイルのダウンロード、グループ名。
-- **macOS と Linux：** 単体テストのみです。実際の macOS・Linux マシンではまだ試していません。
-- **送信は動作します**（Windows・line-cli v0.4.0 で実機確認：1対1トークへのテキストメッセージがエンドツーエンド暗号化で届きました。v0.5.0 でもグループで、@メンション・@All・古いメッセージへの返信を含めて確認済み。v0.9.0 ではグループへのテキスト送信を確認）。失敗したのは、相手の Letter Sealing の鍵が古いバージョンの場合のみです（LINE が TalkException 86 で拒否し、上流はバージョンを下げて再試行しません）。v0.9.0 で上流が修正済みですが、そうした相手では再テストしていません（現在固定しているのは v0.9.2 で、このバージョンでは実機確認をしていません）。それでもこの理由で失敗した場合、メッセージは送信されず、Claude は「送信されていません」とお伝えしますので、LINE アプリから送ってください。返信（`--reply-to`）は同じ送信経路を使いますが、単独での実機確認はしていません。リアクションと送信取消は実装済み（毎回確認）ですが、実機では未確認です。v0.5.0 以降、LINE がトークにエンドツーエンド暗号化がないと報告すると、`line` は自動で HTTPS/TLS（エンドツーエンド暗号化なし、LINE が内容を読める）に切り替えます。このスキルは既定でこれを止めます（`--require-e2ee`）。その場合の送信は `encryption_required` で失敗し、何も送られません。あなたが明示的に同意した場合にだけ、Claude は暗号化なしで送ります。画像は既定ではファイルとして送ります。トーク内にそのまま表示したいと頼まれた場合だけ `--image` を使います。他の送信と同じく確認を取り、相手には再エンコードされた画像（小さめの JPEG、メタデータ削除）が届きます。実機では未確認です。
-- **偽の `line` でのみテスト済みで、実際のアカウントでは未実行：** アーカイブを新しいトーク ID へ移す `migrate_archive.py`、以前の同期で保存できなかった添付ファイルの取得、2段階の送信（プレビューのあと、1回限りの plan で送信）、送信前のファイル検査。
+- **Windows の実機で確認済み**（実際の LINE アカウント。元のプロジェクトが以前の `line` で確認）：ガイド付きインストール、ログイン、トーク名の解決、同期とアーカイブ、添付ファイルのダウンロード、グループ名。
+- **macOS の実機で確認済み**（実際の LINE アカウント。このフォークが line-cli v0.9.2 で確認）：QRコードでのログイン、トーク名の解決、同期とアーカイブ、添付ファイルのダウンロード、毎日同期、2段階の送信。送信はテキスト1件とファイル1件で使用し、どちらもエンドツーエンド暗号化で LINE に受け付けられました。ガイド付きインストールは macOS では試していません。
+- **Linux：** 自動テストのみで、実際のアカウントではまだ試していません。自動テストは `main` の変更ごとに Ubuntu・macOS・Windows で実行されます。模擬の `line` を使い、LINE には接続しません。
+- **送信は動作します**（Windows・line-cli v0.4.0 で実機確認：1対1トークへのテキストメッセージがエンドツーエンド暗号化で届きました。v0.5.0 でもグループで、@メンション・@All・古いメッセージへの返信を含めて確認済み。v0.9.0 ではグループへのテキスト送信を確認）。失敗したのは、相手の Letter Sealing の鍵が古いバージョンの場合のみです（LINE が TalkException 86 で拒否し、上流はバージョンを下げて再試行しません）。v0.9.0 で上流が修正済みですが、そうした相手では再テストしていません（現在固定しているのは v0.9.2 です）。それでもこの理由で失敗した場合、メッセージは送信されず、Claude は「送信されていません」とお伝えしますので、LINE アプリから送ってください。リアクションと送信取消は実装済み（毎回確認）ですが、実機では未確認です。v0.5.0 以降、LINE がトークにエンドツーエンド暗号化がないと報告すると、`line` は自動で HTTPS/TLS（エンドツーエンド暗号化なし、LINE が内容を読める）に切り替えます。このスキルは既定でこれを止めます（`--require-e2ee`）。その場合の送信は `encryption_required` で失敗し、何も送られません。あなたが明示的に同意した場合にだけ、Claude は暗号化なしで送ります。画像は既定ではファイルとして送ります。トーク内にそのまま表示したいと頼まれた場合だけ `--image` を使います。他の送信と同じく確認を取り、相手には再エンコードされた画像（小さめの JPEG、メタデータ削除）が届きます。実機では未確認です。
+- **模擬の `line` でのみテスト済み：** アーカイブの新しいトーク ID への移行（実際のアーカイブではプレビューのみ実行）、以前の同期で保存できなかった添付ファイルの取得、送信してはいけないファイルの拒否。
 - **media-digest：** キーフレーム抽出は ffmpeg で作った合成メディアでテストしたもので、実際の録画ではまだ試していません。音声認識アダプター（faster-whisper、whisper.cpp、OpenAI互換、独自コマンド）は、実際のエンジンやサービスに対して**まだ実行していません**。単体テストはフェイク（模擬）のみを使っています。
 - **Evals：** 7 つのプラグイン eval（[docs/EVALS.md](docs/EVALS.md)）を v0.1.0 の時点で各1回実行し（1ケースにつき3回試行）、7 つすべて合格しました。その後は実行していません。確認しているのはスキルの起動と書き込み前の確認の挙動であり、LINE 自体ではありません。
 - **既知の制限：** 上流の `chats --search` が失敗した場合、名前検索はアクティブなトークのみが対象です（ガイドのトラブルシューティング表に関連する修正がほかに2件あります）。
@@ -96,8 +124,11 @@ npx skills add timliudev/line-cli-skills
 
 ## クレジット
 
-[kongesque/line-cli](https://github.com/kongesque/line-cli)（MIT）の上に構築されています。このリポジトリに上流のコードは含まれません。`line` は各自でインストールしてください。
+- **Tim Liu** 氏：[timliudev/line-cli-skills](https://github.com/timliudev/line-cli-skills) の作者。2つのプラグイン、アーカイブ形式、4言語のドキュメントは同プロジェクトに由来します。
+- **Kongesque** 氏：LINE と通信するプログラム [kongesque/line-cli](https://github.com/kongesque/line-cli)（MIT）の作者。このリポジトリにそのコードは含まれません。`line` は各自でインストールしてください。
+
+**フィードバック：** このフォークでは現在 Issues を無効にしています。修正は [pull request](https://github.com/Sung-tsan/line-cli-skills/pulls) でお寄せください（[CONTRIBUTING.md](CONTRIBUTING.md) を参照）。オリジナル版でも起きる場合を除き、このフォークの問題を元の作者に報告しないでください。公開の場での報告に、トークの内容、アカウント名、ID を貼らないでください。
 
 ## ライセンス
 
-MIT - [LICENSE](LICENSE) を参照してください。
+MIT（元のプロジェクトと同じライセンスと著作権表示）- [LICENSE](LICENSE) を参照してください。

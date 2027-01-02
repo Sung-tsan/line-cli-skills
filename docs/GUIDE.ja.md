@@ -8,6 +8,8 @@
 
 ほとんどの場合、普段お使いの言語で Claude Code に話しかけるだけで操作できます。このガイドでは、裏側で何が起きるか、Claude が何を確認してくるか、問題の直し方を説明します。
 
+> このガイドは `Sung-tsan` のフォーク用です。すでにオリジナル版（`timliudev`）をインストールしている場合の切り替え方は [README](../README.ja.md#インストール) を参照してください。
+
 ## インストール
 
 マーケットプレイスを追加し、プラグインをインストールします。
@@ -15,7 +17,7 @@
 **方法 A（推奨）：Claude Code の中で入力する。** Claude Code（ターミナル版、または Claude デスクトップアプリの Code タブ）を開き、チャット欄に 1 行ずつ入力して Enter を押します。
 
 ```text
-/plugin marketplace add timliudev/line-cli-skills
+/plugin marketplace add Sung-tsan/line-cli-skills
 /plugin install line-cli@line-cli-skills
 /plugin install media-digest@line-cli-skills
 ```
@@ -25,7 +27,7 @@
 **方法 B：ターミナルから。** `claude` コマンドがインストール済みなら、PowerShell・Terminal・bash を開いて実行します。
 
 ```bash
-claude plugin marketplace add timliudev/line-cli-skills
+claude plugin marketplace add Sung-tsan/line-cli-skills
 claude plugin install line-cli@line-cli-skills
 claude plugin install media-digest@line-cli-skills
 ```
@@ -35,11 +37,11 @@ claude plugin install media-digest@line-cli-skills
 **方法 C：その他のエージェント（Codex、Gemini CLI、Cursor、Copilot、OpenCode…）。** 2 つのスキルはオープンな [Agent Skills](https://agentskills.io) 形式に従っているため、対応するエージェントならどれでも使えます。ターミナルで実行します（Node.js が必要）。
 
 ```bash
-npx skills add timliudev/line-cli-skills
+npx skills add Sung-tsan/line-cli-skills
 ```
 
 - 2 つのスキル（`line-cli`、`media-digest`）を見つけ、どのエージェント向けにインストールするか尋ね、`.agents/skills/` に配置します（各エージェント自身のスキルフォルダへのリンク付き。Claude Code は `.claude/skills/`）。
-- 範囲：既定では**現在のプロジェクトフォルダ**のみ。`-g`（`npx skills add -g timliudev/line-cli-skills`）を付けると**すべてのプロジェクト**向け（`~/.agents/skills/`）になります。
+- 範囲：既定では**現在のプロジェクトフォルダ**のみ。`-g`（`npx skills add -g Sung-tsan/line-cli-skills`）を付けると**すべてのプロジェクト**向け（`~/.agents/skills/`）になります。
 - 更新は `npx skills update`。
 - **同じスキルを 1 台のマシンに 2 通りの方法で入れないでください。** 方法 A または B に加えて方法 C も使うと、Claude Code には `line-cli` スキルが 2 つ見えます。どちらか一方にし、切り替えるときは先にもう一方を削除します（`claude plugin uninstall line-cli@line-cli-skills`、または `npx skills remove line-cli`）。
 
@@ -185,6 +187,6 @@ Claude に「LINE のドクターを実行して」と依頼してください�
 | `chats --search` やグループメンバー名の取得が「LINE request failed」で失敗する | 上流のバグです。同じバッチに削除済みアカウントや友だちでないメンバーがいると、LINE の連絡先取得がバッチ全体で失敗します。回避済みです（アクティブなトークのみ検索、名前はトーク本文から取得）。上の2行を参照してください |
 | Git Bash で Windows のインストールが `tar` エラーになる | Git 同梱の GNU tar は `C:` パスを読めません。インストール時は Windows 標準の System32 を PATH の先頭に置くようになりました。手動で行う場合は PowerShell から実行してください |
 | `line-cli`（または `media-digest`）スキルが 2 つ表示される、または 1 つが 2 回動く | 同じスキルを Claude Code プラグインと `npx skills add` の両方で入れています。どちらか一方に：`claude plugin uninstall line-cli@line-cli-skills` または `npx skills remove line-cli` |
-| Claude Code 以外：エージェントが `scripts/...py` を見つけられない、または `<SKILL_DIR>` と表示される | エージェントがスキルフォルダを補完していません。スキルの場所（グローバルは `~/.agents/skills/line-cli`、プロジェクト単位はプロジェクト内の `.agents/skills/line-cli`）を伝え、そこからスクリプトを実行させてください。リンクをたどれないエージェントは `npx skills add --copy timliudev/line-cli-skills` で入れ直します |
+| Claude Code 以外：エージェントが `scripts/...py` を見つけられない、または `<SKILL_DIR>` と表示される | エージェントがスキルフォルダを補完していません。スキルの場所（グローバルは `~/.agents/skills/line-cli`、プロジェクト単位はプロジェクト内の `.agents/skills/line-cli`）を伝え、そこからスクリプトを実行させてください。リンクをたどれないエージェントは `npx skills add --copy Sung-tsan/line-cli-skills` で入れ直します |
 
 [READMEに戻る](../README.ja.md)

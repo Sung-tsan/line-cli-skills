@@ -15,23 +15,30 @@ Keep the `##` section structure identical across languages. CI (`docs-sync` job 
 
 ## Conventions
 
-- Git author email: upstream commits use `27921307+timliudev@users.noreply.github.com`. Commits
-  made in the `Sung-tsan` fork use the fork owner's own GitHub noreply address instead (never the
-  upstream author's). `author` in `plugin.json` stays the upstream author.
+- Commit with your own name and your GitHub noreply address, never someone else's. `author` in
+  `plugin.json` stays Tim Liu, the original author.
 - SKILL.md and references are English. Python is stdlib-only, 3.11+.
 - Never commit private chat data, archives, `*.digest/` output or secrets.
 
-## Fork notes
+## About this fork
 
-- `origin` is `Sung-tsan/line-cli-skills`, a fork of `timliudev/line-cli-skills`.
-- Pushing to `upstream` is disabled in the local clone; keep it that way.
-- Work happens on branches.
-- Run tests with `LINE_CLI_READ_ONLY=1` set, so a real `line` refuses writes even if a test ever
-  reached it: `LINE_CLI_READ_ONLY=1 python -m pytest -q`.
+This repository is a fork of [timliudev/line-cli-skills](https://github.com/timliudev/line-cli-skills).
+Changes here are not sent to the original project automatically. If a problem also happens with the
+original version, please consider reporting it there as well.
+
+## Sending a change
+
+1. Fork this repository and make your change on a branch.
+2. Run the checks below. Set `LINE_CLI_READ_ONLY=1`, so an installed `line` refuses to change anything
+   even if a test ever reached it: `LINE_CLI_READ_ONLY=1 python -m pytest -q`.
+3. Open a pull request against `main` and say what you tested, and on which system.
+
+Issues are turned off in this fork for now, so a pull request is the way to report a problem too.
+Never include chat content, account names, chat IDs or login data in a pull request.
 
 ## Definition of done
 
-- [ ] `python -m pytest -q` passes (in the fork: with `LINE_CLI_READ_ONLY=1`, see Fork notes)
+- [ ] `python -m pytest -q` passes (with `LINE_CLI_READ_ONLY=1`)
 - [ ] `ruff check .` passes
 - [ ] `claude plugin validate . --strict` passes (and each `plugins/*` dir)
 - [ ] README + GUIDE updated in all four languages (en, zh-TW, ja, th)

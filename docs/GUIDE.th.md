@@ -8,6 +8,8 @@
 
 คุณส่วนใหญ่เพียงพูดคุยกับ Claude Code ด้วยภาษาของคุณเอง คู่มือนี้อธิบายว่าเกิดอะไรขึ้นเบื้องหลัง Claude จะถามอะไรคุณบ้าง และแก้ปัญหาอย่างไร
 
+> คู่มือนี้สำหรับ fork ของ `Sung-tsan` หากติดตั้งต้นฉบับ (`timliudev`) ไว้แล้ว ดูวิธีเปลี่ยนที่ [README](../README.th.md#ติดตั้ง)
+
 ## การติดตั้ง
 
 เพิ่ม marketplace และติดตั้งปลั๊กอิน:
@@ -15,7 +17,7 @@
 **วิธี A (แนะนำ): พิมพ์ภายใน Claude Code** เปิด Claude Code (แบบเทอร์มินัล หรือแท็บ Code ในแอป Claude บนเดสก์ท็อป) แล้วพิมพ์ในช่องแชทของมันทีละบรรทัด กด Enter หลังแต่ละบรรทัด:
 
 ```text
-/plugin marketplace add timliudev/line-cli-skills
+/plugin marketplace add Sung-tsan/line-cli-skills
 /plugin install line-cli@line-cli-skills
 /plugin install media-digest@line-cli-skills
 ```
@@ -25,7 +27,7 @@
 **วิธี B: จากเทอร์มินัล** หากติดตั้งคำสั่ง `claude` แล้ว ให้เปิด PowerShell, Terminal หรือ bash แล้วรัน:
 
 ```bash
-claude plugin marketplace add timliudev/line-cli-skills
+claude plugin marketplace add Sung-tsan/line-cli-skills
 claude plugin install line-cli@line-cli-skills
 claude plugin install media-digest@line-cli-skills
 ```
@@ -35,11 +37,11 @@ claude plugin install media-digest@line-cli-skills
 **วิธี C: เอเจนต์อื่น (Codex, Gemini CLI, Cursor, Copilot, OpenCode…)** ทั้งสองสกิลใช้รูปแบบเปิด [Agent Skills](https://agentskills.io) เอเจนต์ใดที่รองรับก็ใช้ได้ รันในเทอร์มินัล (ต้องมี Node.js):
 
 ```bash
-npx skills add timliudev/line-cli-skills
+npx skills add Sung-tsan/line-cli-skills
 ```
 
 - โปรแกรมจะพบทั้งสองสกิล (`line-cli`, `media-digest`) ถามว่าจะติดตั้งให้เอเจนต์ใด แล้วติดตั้งไว้ใน `.agents/skills/` (พร้อมลิงก์ไปยังโฟลเดอร์สกิลของแต่ละเอเจนต์ สำหรับ Claude Code คือ `.claude/skills/`)
-- ขอบเขต: ค่าเริ่มต้นติดตั้งเฉพาะ**โฟลเดอร์โปรเจกต์ปัจจุบัน** ใส่ `-g` (`npx skills add -g timliudev/line-cli-skills`) เพื่อติดตั้งให้**ทุกโปรเจกต์** (`~/.agents/skills/`)
+- ขอบเขต: ค่าเริ่มต้นติดตั้งเฉพาะ**โฟลเดอร์โปรเจกต์ปัจจุบัน** ใส่ `-g` (`npx skills add -g Sung-tsan/line-cli-skills`) เพื่อติดตั้งให้**ทุกโปรเจกต์** (`~/.agents/skills/`)
 - อัปเดตภายหลังด้วย `npx skills update`
 - **อย่าติดตั้งสกิลเดียวกันสองวิธีในเครื่องเดียว** หากใช้วิธี A หรือ B แล้วติดตั้งด้วยวิธี C อีก Claude Code จะเห็นสกิล `line-cli` ซ้ำสองตัว ให้เลือกทางเดียว หากจะเปลี่ยนวิธี ให้ลบอีกทางก่อน (`claude plugin uninstall line-cli@line-cli-skills` หรือ `npx skills remove line-cli`)
 
@@ -185,6 +187,6 @@ preset = "groq"                                       # api_key_env = "GROQ_API_
 | `chats --search` หรือการค้นหาชื่อสมาชิกกลุ่มล้มเหลวพร้อม "LINE request failed" | บั๊กต้นทาง: ถ้าในชุดข้อมูลมีบัญชีที่ถูกลบหรือสมาชิกที่ไม่ใช่เพื่อน การค้นหารายชื่อของ LINE จะล้มเหลวทั้งชุด มีวิธีแก้ลัดไว้แล้ว (ค้นเฉพาะแชตที่ยังใช้งาน และอ่านชื่อจากข้อความแชต) ดูสองแถวด้านบน |
 | ติดตั้งบน Windows ใน Git Bash แล้วเกิดข้อผิดพลาด `tar` | GNU tar ของ Git อ่านเส้นทาง `C:` ไม่ได้ ตอนนี้ตัวติดตั้งจะวาง System32 ของ Windows ไว้หน้าสุดของ PATH ถ้าติดตั้งเอง ให้รันจาก PowerShell |
 | มีสกิล `line-cli` (หรือ `media-digest`) สองตัว หรือสกิลเดียวทำงานซ้ำสองครั้ง | ติดตั้งสกิลเดียวกันทั้งเป็นปลั๊กอินของ Claude Code และด้วย `npx skills add` ให้เหลือทางเดียว: `claude plugin uninstall line-cli@line-cli-skills` หรือ `npx skills remove line-cli` |
-| ไม่ใช่ Claude Code: เอเจนต์บอกว่าหา `scripts/...py` ไม่พบ หรือแสดง `<SKILL_DIR>` | เอเจนต์ไม่ได้ใส่โฟลเดอร์ของสกิลให้ บอกตำแหน่งสกิล (ติดตั้งแบบ global คือ `~/.agents/skills/line-cli` แบบโปรเจกต์คือ `.agents/skills/line-cli` ในโปรเจกต์) แล้วให้รันสคริปต์จากที่นั่น หากเอเจนต์ไม่ตามลิงก์ ให้ติดตั้งใหม่ด้วย `npx skills add --copy timliudev/line-cli-skills` |
+| ไม่ใช่ Claude Code: เอเจนต์บอกว่าหา `scripts/...py` ไม่พบ หรือแสดง `<SKILL_DIR>` | เอเจนต์ไม่ได้ใส่โฟลเดอร์ของสกิลให้ บอกตำแหน่งสกิล (ติดตั้งแบบ global คือ `~/.agents/skills/line-cli` แบบโปรเจกต์คือ `.agents/skills/line-cli` ในโปรเจกต์) แล้วให้รันสคริปต์จากที่นั่น หากเอเจนต์ไม่ตามลิงก์ ให้ติดตั้งใหม่ด้วย `npx skills add --copy Sung-tsan/line-cli-skills` |
 
 [กลับไปที่ README](../README.th.md)

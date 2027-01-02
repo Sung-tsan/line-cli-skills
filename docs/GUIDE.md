@@ -8,6 +8,8 @@ English | [繁體中文（台灣）](GUIDE.zh-TW.md) | [日本語](GUIDE.ja.md) 
 
 You mostly just talk to Claude Code in your own language. This guide explains what happens behind the scenes, what Claude will ask you, and how to fix problems.
 
+> This guide is for the `Sung-tsan` fork. If you already installed the original `timliudev` version, see [the README](../README.md#install) for how to switch.
+
 ## Install
 
 Add the marketplace and install the plugins:
@@ -15,7 +17,7 @@ Add the marketplace and install the plugins:
 **Option A (recommended): inside Claude Code.** Open Claude Code (the terminal app, or the Code tab of the Claude desktop app) and type these into its chat box, one line at a time, pressing Enter after each:
 
 ```text
-/plugin marketplace add timliudev/line-cli-skills
+/plugin marketplace add Sung-tsan/line-cli-skills
 /plugin install line-cli@line-cli-skills
 /plugin install media-digest@line-cli-skills
 ```
@@ -25,7 +27,7 @@ Then start a new Claude Code session so the plugins load.
 **Option B: from a terminal.** If the `claude` command is installed, open PowerShell, Terminal or bash and run:
 
 ```bash
-claude plugin marketplace add timliudev/line-cli-skills
+claude plugin marketplace add Sung-tsan/line-cli-skills
 claude plugin install line-cli@line-cli-skills
 claude plugin install media-digest@line-cli-skills
 ```
@@ -35,11 +37,11 @@ claude plugin install media-digest@line-cli-skills
 **Option C: other agents (Codex, Gemini CLI, Cursor, Copilot, OpenCode…).** Both skills follow the open [Agent Skills](https://agentskills.io) format, so any agent that supports it can use them. In a terminal (needs Node.js):
 
 ```bash
-npx skills add timliudev/line-cli-skills
+npx skills add Sung-tsan/line-cli-skills
 ```
 
 - It finds both skills (`line-cli`, `media-digest`), asks which agents to install for, and installs them under `.agents/skills/` (with links into each agent's own skills folder, for Claude Code `.claude/skills/`).
-- Scope: by default the skills go into the **current project folder** only; add `-g` (`npx skills add -g timliudev/line-cli-skills`) to install for **all your projects** (`~/.agents/skills/`).
+- Scope: by default the skills go into the **current project folder** only; add `-g` (`npx skills add -g Sung-tsan/line-cli-skills`) to install for **all your projects** (`~/.agents/skills/`).
 - Update later with `npx skills update`.
 - **Do not install the same skill both ways on one machine.** If you used Option A or B and also Option C, Claude Code sees two `line-cli` skills. Pick one route; to switch, remove the other first (`claude plugin uninstall line-cli@line-cli-skills`, or `npx skills remove line-cli`).
 
@@ -185,6 +187,6 @@ Ask Claude to "run the LINE doctor". It runs `setup.py --doctor` from the plugin
 | `chats --search` or looking up group member names fails with "LINE request failed" | Upstream bug: one deleted account or non-friend member in the batch makes LINE's contact lookup fail. Already worked around (active chats only, names read from the chat text), see the two rows above |
 | Windows install fails with a `tar` error under Git Bash | Git's GNU tar cannot read `C:` paths. The installer now puts Windows' own System32 first on PATH for the install; if you install by hand, run it from PowerShell |
 | Two `line-cli` (or `media-digest`) skills appear, or one runs twice | The skill was installed both as a Claude Code plugin and with `npx skills add`. Keep one: `claude plugin uninstall line-cli@line-cli-skills` or `npx skills remove line-cli` |
-| Not Claude Code: the agent says it cannot find `scripts/...py` or shows `<SKILL_DIR>` | The agent did not fill in the skill folder. Tell it where the skill lives (`~/.agents/skills/line-cli` for a global install, `.agents/skills/line-cli` inside the project for a project install) and ask it to run the script from there. If your agent does not follow links, reinstall with `npx skills add --copy timliudev/line-cli-skills` |
+| Not Claude Code: the agent says it cannot find `scripts/...py` or shows `<SKILL_DIR>` | The agent did not fill in the skill folder. Tell it where the skill lives (`~/.agents/skills/line-cli` for a global install, `.agents/skills/line-cli` inside the project for a project install) and ask it to run the script from there. If your agent does not follow links, reinstall with `npx skills add --copy Sung-tsan/line-cli-skills` |
 
 [Back to the README](../README.md)

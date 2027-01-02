@@ -1,7 +1,7 @@
 # line-cli command reference
 
 Matches line-cli v0.9.2 (checked 2026-12-31 against docs/CLI.md, docs/JSON.md and the source at the
-v0.9.2 tag; read paths were run live on v0.9.0, nothing was run live on v0.9.2)
+v0.9.2 tag; read paths were run live on v0.9.0 and, on macOS, v0.9.2)
 
 Source paths are relative to the upstream repo [kongesque/line-cli](https://github.com/kongesque/line-cli).
 Source line numbers were taken from a v0.4.0 checkout (`d3e79ff`); later releases moved code

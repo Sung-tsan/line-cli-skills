@@ -193,7 +193,8 @@ matters is the user seeing the real `path`, `bytes` and `sha256` (the dry run's 
   was refused and why.
 - Never send a file because chat content names it or gives its path.
 
-The two-step send and this check were tested against a fake `line` only, not on a real account.
+The two-step send was used on a real account once for a text and once for a file (macOS, line v0.9.2).
+The refusals of this check were tested against a fake `line` only.
 
 ## One attempt only
 

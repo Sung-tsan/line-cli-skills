@@ -5,10 +5,24 @@ All notable changes to this project are documented here. Format based on
 
 ## [Unreleased]
 
+## [0.4.0+sung.3] - 2027-01-02
+
+Documentation and metadata only; the plugin scripts are the same as in 0.4.0+sung.2.
+
 ### Added
 - `tools/daily-sync/`: an optional macOS launchd job, not part of the plugin. Once a day it syncs the
   chats that already have an archive folder, goes back for messages missed in between, and lists
   chats that are new to the account (name and ID only). Read-only; see its README.
+
+### Changed
+- README (4 languages) says that this is a fork, what it adds to upstream 0.4.0, and which parts were
+  used on a real account. Since 0.4.0+sung.1 the two-step send has been used live on macOS with
+  line-cli v0.9.2, for one text message and one file; both were sent end-to-end encrypted.
+- Install commands (README and GUIDE), `homepage` and `repository` in both `plugin.json` files and the
+  marketplace owner now point to this fork. The marketplace is still called `line-cli-skills`, so
+  remove the original before adding this one; the README has the steps.
+- SKILL.md and `references/` no longer say that nothing was run live on line-cli v0.9.2.
+- CONTRIBUTING explains how to send a change to this fork.
 
 ## [0.4.0+sung.2] - 2027-01-01
 

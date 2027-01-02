@@ -286,8 +286,9 @@ for real. Never use `line read` just to "clear" unread counts; list unread chats
    used up, so this too starts with a new dry run). This happens while `watch.py` is syncing.
 
 Sending works (verified live on v0.4.0: text to a direct chat; on v0.5.0: text, a mention after an
-emoji, @All and a reply to an older message in a group; on v0.9.0: text to a group; all end-to-end
-encrypted; nothing has been run live on v0.9.2, the pinned release). v0.9.0 fixes the older upstream failure where `send` to a contact whose LINE app uses an
+emoji, @All and a reply to an older message in a group; on v0.9.0: text to a group; on
+v0.9.2, the pinned release: one text and one file through the two-step send, on macOS; all end-to-end
+encrypted). v0.9.0 fixes the older upstream failure where `send` to a contact whose LINE app uses an
 older Letter Sealing key version failed with a generic "request failed" (not re-tested against such
 a peer). If a send still fails that way, tell the user it was NOT sent, do not retry, and suggest
 sending from the LINE app ([references/errors.md](references/errors.md), "Known upstream bugs").
