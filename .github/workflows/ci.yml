@@ -9,6 +9,11 @@ on:
 permissions:
   contents: read
 
+# A newer commit on the same branch replaces the run that is still going.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   test:
     name: test (${{ matrix.os }}, py${{ matrix.python }})
