@@ -888,10 +888,11 @@ def test_a_disk_error_during_a_download_is_reported_and_loses_nothing(
     def full(*args, **kwargs):
         raise OSError(28, "No space left on device")
 
+    real = os.replace  # not os.rename: on Windows that refuses an existing target
     with monkeypatch.context() as patch:
         patch.setattr(media.os, "replace", full, raising=True)
         # only the attachments: the text files of the archive can still be written
-        patch.setattr(store, "_replace", lambda src, dst, real=os.rename: real(src, dst))
+        patch.setattr(store, "_replace", lambda src, dst: real(src, dst))
         code, out = run_sync(capsys, CHAT, "--name", "G")
     assert code == 0 and out["new_messages"] == (3 if new else 1)
     assert [f["kind"] for f in out["failed_files"]] == ["archive_unwritable"]

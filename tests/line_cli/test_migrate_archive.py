@@ -101,7 +101,7 @@ def apply(capsys, plan, *argv):
 def snapshot(root):
     """Every file of the archive outside the migration folder, with its bytes."""
     return {
-        str(p.relative_to(root)): p.read_bytes()
+        p.relative_to(root).as_posix(): p.read_bytes()
         for p in sorted(root.rglob("*"))
         if p.is_file() and p.relative_to(root).parts[0] != "_id_migration"
     }
